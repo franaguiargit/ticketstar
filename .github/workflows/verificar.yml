@@ -44,23 +44,32 @@ jobs:
       - name: Esperar a que esté todo andando (Postgres replicado y los servicios anotados en Consul)
         run: |
           CA=seguridad/certs/ca.crt
-          for i in $(seq 90); do
-            if curl -sf --cacert $CA --resolve teatro-avenida.ticketstar.localhost:443:127.0.0.1 \
+          # Cuántas instancias sanas tiene un servicio: una entrada "Service":{ por instancia
+          # (no contar "ServiceID": aparece también en el chequeo del nodo y da el doble)
+          sanos() { curl -s --cacert $CA "https://127.0.0.1:8501/v1/health/service/$1?passing=true" | grep -o '"Service":{' | wc -l; }
+          # Dice lo primero que todavía no está listo (nada si está todo bien)
+          falta() {
+            curl -sf --cacert $CA --resolve teatro-avenida.ticketstar.localhost:443:127.0.0.1 \
                  -H "Authorization: Bearer tsk_teatro_demo_9f2c4e1ab7d84c3e" \
-                 https://teatro-avenida.ticketstar.localhost/v1/eventos > /dev/null \
-               && [ "$(curl -s --cacert $CA 'https://127.0.0.1:8501/v1/health/service/ordenes?passing=true' | grep -o '"ServiceID"' | wc -l)" = "2" ] \
-               && [ "$(curl -s --cacert $CA 'https://127.0.0.1:8501/v1/health/service/pagos?passing=true' | grep -o '"ServiceID"' | wc -l)" = "2" ] \
-               && curl -sf --cacert $CA https://localhost:3003/ > /dev/null \
-               && [ "$(curl -s --cacert $CA 'https://127.0.0.1:8501/v1/health/service/facturacion?passing=true' | grep -o '"ServiceID"' | wc -l)" = "1" ] \
-               && [ "$(curl -s --cacert $CA 'https://127.0.0.1:8501/v1/kv/ticketstar/postgres/sincronica?raw')" != "" ] \
-               && curl -sf --cacert $CA https://localhost:3001/salud > /dev/null \
-               && curl -sf --cacert $CA https://localhost:3002/salud > /dev/null; then
+                 https://teatro-avenida.ticketstar.localhost/v1/eventos > /dev/null || { echo "el gateway no da la cartelera"; return; }
+            [ "$(sanos ordenes)" = "2" ] || { echo "las 2 instancias de órdenes sanas en Consul"; return; }
+            [ "$(sanos pagos)" = "2" ] || { echo "las 2 instancias de pagos sanas en Consul"; return; }
+            curl -sf --cacert $CA https://localhost:3003/ > /dev/null || { echo "la pasarela de demo"; return; }
+            [ "$(sanos facturacion)" = "1" ] || { echo "facturación sana en Consul"; return; }
+            [ -n "$(curl -s --cacert $CA 'https://127.0.0.1:8501/v1/kv/ticketstar/postgres/sincronica?raw')" ] || { echo "la réplica sincrónica de Postgres"; return; }
+            curl -sf --cacert $CA https://localhost:3001/salud > /dev/null || { echo "el sitio del teatro"; return; }
+            curl -sf --cacert $CA https://localhost:3002/salud > /dev/null || { echo "el sitio del club"; return; }
+          }
+          for i in $(seq 90); do
+            FALTA=$(falta)
+            if [ -z "$FALTA" ]; then
               docker compose ps
               exit 0
             fi
             sleep 2
           done
           docker compose ps
+          echo "::error::Después de 3 minutos todavía falta: $FALTA"
           exit 1
       - uses: actions/setup-python@v5
         with:
@@ -77,4 +86,9 @@ jobs:
         run: python pruebas/concurrencia.py
       - name: Logs de los contenedores (si algo falló)
         if: failure()
-        run: docker compose logs --no-color --tail 200
+        run: |
+          docker compose logs --no-color --tail 200
+          # Los sitios de los clientes y la pasarela son proyectos aparte (otras "empresas")
+          for f in clientes-demo/teatro-avenida clientes-demo/club-atletico pasarela-demo; do
+            docker compose -f $f/docker-compose.yml logs --no-color --tail 100
+          done

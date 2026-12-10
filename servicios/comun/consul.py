@@ -16,6 +16,7 @@ import os
 import random
 import socket
 import threading
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -36,9 +37,22 @@ def _http(**kw):
     return httpx.Client(verify=tls.contexto(), timeout=kw.pop("timeout", 3), **kw)
 
 
-def mi_direccion():
-    """La IP con la que nos ven los demás. En Docker es la del contenedor en la red interna."""
-    return os.environ.get("DIRECCION") or socket.gethostbyname(socket.gethostname())
+def mi_direccion(consul_url):
+    """La IP con la que nos ven los demás. En Docker es la del contenedor en la red interna.
+
+    Algunos contenedores están en dos redes (pagos y notificaciones también están en la
+    pública) y ahí el nombre del contenedor puede dar la IP de cualquiera de las dos: si
+    nos anotamos con la pública, Consul no nos llega y nos marca caídos. Por eso usamos
+    la IP de la placa por la que salimos hacia Consul, que siempre es la interna. El
+    socket UDP no manda nada: connect() solo elige la ruta. Si Consul todavía no se
+    puede resolver tira OSError, y mantener_registro() lo vuelve a intentar.
+    """
+    if os.environ.get("DIRECCION"):
+        return os.environ["DIRECCION"]
+    destino = urlsplit(consul_url)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.connect((destino.hostname, destino.port or 8501))
+        return s.getsockname()[0]
 
 
 def _datos_registro(nombre, direccion, puerto):
@@ -80,18 +94,20 @@ def mantener_registro(nombre):
     se apaga bien (docker stop), registro.parar() lo borra de Consul. Si se cae de
     golpe no llega a borrarse: Consul lo marca como caído porque deja de contestar /salud.
     """
-    datos = _datos_registro(nombre, mi_direccion(), int(os.environ.get("PUERTO", "8000")))
+    puerto = int(os.environ.get("PUERTO", "8000"))
     detener = threading.Event()
     # Cada instancia arranca por un servidor distinto, así no quedan todas en el mismo
     orden = list(CONSUL_URLS)
     random.shuffle(orden)
 
     def hilo():
-        anotado, actual = False, 0
+        anotado, actual, datos = False, 0, None
         with _http() as http:
             while not detener.is_set():
                 url = orden[actual % len(orden)]
                 try:
+                    if datos is None:
+                        datos = _datos_registro(nombre, mi_direccion(url), puerto)
                     existe = http.get(f"{url}/v1/agent/service/{datos['ID']}")
                     if existe.status_code == 404:
                         http.put(f"{url}/v1/agent/service/register", json=datos).raise_for_status()
@@ -105,12 +121,14 @@ def mantener_registro(nombre):
                                 http.put(f"{otro}/v1/agent/service/deregister/{datos['ID']}", timeout=2)
                             except httpx.HTTPError:
                                 pass
-                except httpx.HTTPError:
+                except (httpx.HTTPError, OSError):
                     if anotado:
                         print(f"Consul ({url}) no contesta, pruebo con otro en unos segundos", flush=True)
                     anotado = False
                     actual += 1
                 detener.wait(5 if anotado else 2)
+            if datos is None:
+                return
             try:
                 http.put(f"{orden[actual % len(orden)]}/v1/agent/service/deregister/{datos['ID']}")
                 print(f"Borrado de Consul: {datos['ID']}", flush=True)
