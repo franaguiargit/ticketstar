@@ -7,7 +7,7 @@ import re
 
 from playwright.sync_api import expect
 
-from ayuda import SITIO_TEATRO, esperar_mail
+from ayuda import SITIO_TEATRO, esperar_mail, pagar_en_la_pasarela
 
 
 def test_compra_completa(page, api, teatro):
@@ -39,8 +39,9 @@ def test_compra_completa(page, api, teatro):
     page.reload()
     expect(page.get_by_role("heading", name="Tus butacas están reservadas")).to_be_visible()
 
-    page.get_by_role("button", name="Pagar").click()
-    expect(page.get_by_role("heading", name="¡Listo! La compra está confirmada")).to_be_visible()
+    # Desde la Entrega 6 se paga en la pasarela (con la cuenta del teatro) y se vuelve al checkout
+    pagar_en_la_pasarela(page)
+    expect(page.get_by_role("heading", name="¡Listo! La compra está confirmada")).to_be_visible(timeout=15000)
     codigo_compra = page.locator("#listo-codigo").inner_text()
     estados = teatro.butacas(funcion_id)
     assert [estados[codigo] for codigo in butacas] == ["vendida", "vendida"]

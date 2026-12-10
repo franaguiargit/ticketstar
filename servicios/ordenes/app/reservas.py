@@ -12,11 +12,15 @@ from datetime import datetime, timedelta, timezone
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 
-from . import cartelera, entradas
+from . import cartelera, entradas, fila
 from .base import conectar
 
-# El tipo de aviso que se publica en RabbitMQ (contratos/mensajes.v1.yaml)
+# Los tipos de aviso que se publican en RabbitMQ (contratos/mensajes.v1.yaml)
 AVISO_ORDEN_CONFIRMADA = "orden.confirmada"
+AVISO_RESERVA_VENCIDA = "reserva.vencida"
+
+# Una reserva vencida se suelta del todo un rato después (por si el pago está llegando)
+GRACIA = timedelta(seconds=int(os.environ.get("SEGUNDOS_GRACIA", "60")))
 
 DURACION_RESERVA = timedelta(seconds=int(os.environ.get("SEGUNDOS_RESERVA", "600")))
 MAX_BUTACAS = 6
@@ -33,7 +37,7 @@ DATOS_RESERVA = (
 )
 DATOS_ORDEN = (
     "SELECT o.id, upper(left(o.id::text, 8)) AS codigo, o.reserva_id, o.usuario_externo, o.email, "
-    "o.butacas, o.total, o.creada, "
+    "o.butacas, o.total, o.creada, o.pago_id, "
     "f.id AS funcion_id, f.evento, f.lugar, f.fecha "
     "FROM ordenes o JOIN funciones f ON f.id = o.funcion_id "
 )
@@ -204,11 +208,14 @@ def cancelar(cliente, reserva_id):
         conn.execute("UPDATE reservas SET estado = 'cancelada' WHERE id = %s", (reserva_id,))
 
 
-def confirmar(cliente, cliente_nombre, reserva_id):
+def confirmar(cliente, cliente_nombre, reserva_id, pago_id):
     """Confirma la compra: las butacas pasan a vendidas, se crea la orden y se deja el
     aviso para los otros servicios. Todo en una transacción: queda todo hecho o nada.
 
     Al confirmar se emite una entrada por butaca, con su QR firmado (Entrega 5).
+    Desde la Entrega 6 solo se confirma con un pago aprobado (pago_id, del servicio de
+    pagos). Si la reserva venció mientras la persona pagaba pero nadie tomó las
+    butacas, se confirma igual: la plata ya está cobrada y las butacas siguen libres.
     """
     with conectar() as conn:
         # FOR UPDATE: si llegan dos confirmaciones de la misma reserva (un doble clic),
@@ -225,25 +232,30 @@ def confirmar(cliente, cliente_nombre, reserva_id):
             raise HTTPException(409, "Esa reserva fue cancelada")
         if reserva["estado"] == "confirmada":
             orden = conn.execute(DATOS_ORDEN + "WHERE o.reserva_id = %s", (reserva_id,)).fetchone()
+            # Dos pagos para la misma reserva (por ejemplo, pagó en dos pestañas): el
+            # segundo no confirma nada y el servicio de pagos lo devuelve
+            if orden["pago_id"] is not None and str(orden["pago_id"]) != str(pago_id):
+                raise HTTPException(409, "Esa reserva ya se pagó con otro pago")
             return agregar_entradas(conn, [orden])[0]
 
         for codigo in reserva["butacas"]:
+            # Si la butaca sigue con el id de esta reserva, nadie la tomó (al tomar una
+            # butaca vencida se le pone el id de la reserva nueva)
             vendida = conn.execute(
                 "UPDATE butacas SET estado = 'vendida', vence = NULL "
-                "WHERE funcion_id = %s AND codigo = %s AND reserva_id = %s "
-                "AND estado = 'reservada' AND vence >= now()",
+                "WHERE funcion_id = %s AND codigo = %s AND reserva_id = %s AND estado = 'reservada'",
                 (reserva["funcion_id"], codigo, reserva_id),
             ).rowcount
             if not vendida:
-                raise HTTPException(409, "La reserva venció. Hay que elegir las butacas de nuevo")
+                raise HTTPException(409, "La reserva venció y otra persona tomó las butacas")
 
         orden_id = uuid.uuid4()
         conn.execute("UPDATE reservas SET estado = 'confirmada' WHERE id = %s", (reserva_id,))
         conn.execute(
             "INSERT INTO ordenes (id, cliente, reserva_id, sesion_id, usuario_externo, email, "
-            "funcion_id, butacas, total) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            "funcion_id, butacas, total, pago_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
             (orden_id, cliente, reserva_id, reserva["sesion_id"], reserva["usuario_externo"],
-             reserva["email"], reserva["funcion_id"], reserva["butacas"], reserva["total"]),
+             reserva["email"], reserva["funcion_id"], reserva["butacas"], reserva["total"], pago_id),
         )
         orden = conn.execute(DATOS_ORDEN + "WHERE o.id = %s", (orden_id,)).fetchone()
 
@@ -265,6 +277,49 @@ def confirmar(cliente, cliente_nombre, reserva_id):
             (uuid.uuid4(), AVISO_ORDEN_CONFIRMADA, Jsonb(aviso_orden_confirmada(orden, cliente, cliente_nombre))),
         )
     return orden
+
+
+def vencer_reservas():
+    """Vencimiento activo (Entrega 6). Hasta la E5 una reserva vencida se notaba recién
+    cuando alguien quería esa butaca. Ahora, un rato después de vencer (GRACIA), se
+    sueltan las butacas que sigue teniendo y se le avisa al sistema del cliente
+    (reserva.vencida), así puede avisarle a su usuario. Un pago que llega después de
+    esto ya no confirma nada y se devuelve.
+
+    Lo corre cada instancia cada 5 segundos. SKIP LOCKED: dos instancias no agarran la
+    misma reserva, y si justo se está confirmando, la saltea.
+    """
+    with conectar() as conn:
+        vencidas = conn.execute(
+            "SELECT r.id, r.cliente, r.sesion_id, r.funcion_id, r.butacas, r.total, r.vence, s.usuario_externo "
+            "FROM reservas r JOIN sesiones s ON s.id = r.sesion_id "
+            "WHERE r.estado = 'activa' AND r.vencimiento_avisado IS NULL AND r.vence < now() - %s "
+            "ORDER BY r.vence LIMIT 50 FOR UPDATE OF r SKIP LOCKED", (GRACIA,)
+        ).fetchall()
+        for reserva in vencidas:
+            conn.execute(
+                "UPDATE butacas SET estado = 'libre', reserva_id = NULL, vence = NULL "
+                "WHERE funcion_id = %s AND reserva_id = %s AND estado = 'reservada'",
+                (reserva["funcion_id"], reserva["id"]),
+            )
+            conn.execute("UPDATE reservas SET vencimiento_avisado = now() WHERE id = %s", (reserva["id"],))
+            conn.execute("INSERT INTO mensajes (id, tipo, datos) VALUES (%s, %s, %s)",
+                         (uuid.uuid4(), AVISO_RESERVA_VENCIDA, Jsonb(aviso_reserva_vencida(reserva))))
+    return len(vencidas)
+
+
+def aviso_reserva_vencida(reserva):
+    """El aviso "reserva.vencida" (contratos/mensajes.v1.yaml)."""
+    return {
+        "reserva_id": str(reserva["id"]),
+        "sesion_id": str(reserva["sesion_id"]),
+        "cliente": reserva["cliente"],
+        "usuario_externo": reserva["usuario_externo"],
+        "funcion_id": reserva["funcion_id"],
+        "butacas": reserva["butacas"],
+        "total": reserva["total"],
+        "vence": reserva["vence"].isoformat(),
+    }
 
 
 def aviso_orden_confirmada(orden, cliente, cliente_nombre):
@@ -345,6 +400,8 @@ def ventas(cliente):
             "WHERE f.cliente = %s GROUP BY f.id ORDER BY f.fecha", (cliente,)).fetchall()
         ultimas = conn.execute(
             DATOS_ORDEN + "WHERE o.cliente = %s ORDER BY o.creada DESC LIMIT 10", (cliente,)).fetchall()
+        for funcion in funciones:
+            funcion["fila"] = fila.resumen(conn, funcion["funcion_id"])  # Entrega 6
     return {"funciones": funciones, "ordenes": ultimas}
 
 

@@ -45,6 +45,15 @@ USUARIOS = {
     ("club-atletico", "puerta"): ("pedro", "Puerta-Club-2026"),
 }
 
+# La pasarela de pagos de prueba (Entrega 6) y las cuentas que tienen ahí los dos clientes
+PASARELA = os.environ.get("PASARELA_URL", "https://127.0.0.1:3003")
+CUENTAS_PASARELA = {
+    "teatro-avenida": ("pas_test_teatro_7c1e9a42", "whsec_teatro_5d2b8e91"),
+    "club-atletico": ("pas_test_club_3f58b2c6", "whsec_club_a4c7e013"),
+}
+TARJETA_APROBADA = "4111 1111 1111 1111"
+TARJETA_RECHAZADA = "4000 0000 0000 0002"
+
 # Si órdenes se levantó con una reserva corta (SEGUNDOS_RESERVA=3), se prueba el vencimiento
 SEGUNDOS_RESERVA = int(os.environ.get("SEGUNDOS_RESERVA", "600"))
 
@@ -85,11 +94,14 @@ class Cliente:
         assert respuesta.status == 201, respuesta.text()
         return respuesta.json()
 
-    def una_funcion(self):
-        """La primera función del cliente que tiene butacas para vender."""
+    def una_funcion(self, libres=30):
+        """La primera función del cliente sin fila de espera a la que le quedan butacas de sobra
+        (después de muchas corridas de las pruebas, las primeras funciones se van llenando)."""
         for evento in self.get("/v1/eventos").json()["eventos"]:
             for funcion in evento["funciones"]:
-                if self.butacas(funcion["id"]):
+                mapa = self.get(f"/v1/funciones/{funcion['id']}/butacas").json()
+                quedan = sum(b["estado"] == "libre" for b in mapa["butacas"])
+                if quedan >= libres and not mapa["funcion"].get("fila"):
                     return funcion["id"]
         raise AssertionError(f"{self.nombre} no tiene funciones con butacas")
 
@@ -106,6 +118,28 @@ class Cliente:
 
     def reservar(self, sesion, funcion_id, butacas):
         return self.post("/v1/reservas", {"sesion_id": sesion["id"], "funcion_id": funcion_id, "butacas": butacas})
+
+    # ---- pagos (Entrega 6)
+    def cobrar(self, reserva, tarjeta=TARJETA_APROBADA, avisar=True, **cambios):
+        """Lo que hace el sistema del cliente en la forma B: cobra con su cuenta de la pasarela."""
+        datos = {"monto": reserva["total"], "descripcion": "prueba", "referencia_externa": reserva["id"],
+                 "tarjeta": tarjeta, "url_notificacion": f"{self.url}/webhooks/pasarela" if avisar else None,
+                 **cambios}
+        respuesta = self.api.post(PASARELA + "/v1/pagos", data=datos,
+                                  headers={"Authorization": f"Bearer {CUENTAS_PASARELA[self.nombre][0]}"})
+        assert respuesta.status == 201, respuesta.text()
+        return respuesta.json()
+
+    def pagar(self, reserva, tarjeta=TARJETA_APROBADA):
+        """Forma B completa: cobra en la pasarela y le pasa el pago a TicketStar."""
+        cobro = self.cobrar(reserva, tarjeta, avisar=False)
+        return self.post("/v1/pagos", {"reserva_id": reserva["id"], "pago_pasarela": cobro["id"]})
+
+    def comprar_reserva(self, reserva):
+        """Paga una reserva (forma B) y devuelve la orden."""
+        pago = self.pagar(reserva)
+        assert pago.status == 201 and pago.json()["estado"] == "confirmado", pago.text()
+        return self.get(f"/v1/ordenes/{pago.json()['orden_id']}").json()
 
 
 def esperar_mail(api, texto, segundos=15):
@@ -126,9 +160,20 @@ def comprar(cliente, cuantas=1, usuario="prueba-compra", email=None):
     sesion = cliente.abrir_sesion(usuario, email=email)
     reserva = cliente.reservar(sesion, funcion, cliente.libres(funcion, cuantas))
     assert reserva.status == 201, reserva.text()
-    orden = cliente.post(f"/v1/reservas/{reserva.json()['id']}/confirmar")
-    assert orden.status == 200, orden.text()
-    return orden.json()
+    return cliente.comprar_reserva(reserva.json())
+
+
+def pagar_en_la_pasarela(page, tarjeta=TARJETA_APROBADA, volver=True):
+    """En nuestro checkout (forma A): toca "Pagar", paga en la página de la pasarela y,
+    si se aprobó, vuelve al checkout sin esperar la redirección."""
+    page.click("#pagar")
+    page.wait_for_url("**/pagar/**")
+    page.fill("#tarjeta", tarjeta)
+    page.fill("#titular", "Persona de Prueba")
+    page.click("#pagar")
+    page.wait_for_selector("#resultado")
+    if volver:
+        page.click("#volver")
 
 
 def ingresar_panel(pagina, cliente, rol=None, usuario=None, clave=None):
@@ -178,9 +223,56 @@ def controlar(accion, *piezas):
 
     if LOCAL_ENTORNO:
         comando = [sys.executable, str(ENTORNO_LOCAL), accion, ",".join(piezas)]
-    else:
-        comando = ["docker", "compose", {"matar": "kill", "arrancar": "start"}[accion], *piezas]
-    subprocess.run(comando, cwd=REPO, check=True, capture_output=True)
+        subprocess.run(comando, cwd=REPO, check=True, capture_output=True)
+        return
+    verbo = {"matar": "kill", "arrancar": "start"}[accion]
+    # Los sitios de los clientes tienen su propio docker-compose.yml (el servicio se llama web)
+    sitios = [p for p in piezas if p in ("teatro-avenida", "club-atletico")]
+    nuestras = [p for p in piezas if p not in sitios]
+    for sitio in sitios:
+        subprocess.run(["docker", "compose", "-f", f"clientes-demo/{sitio}/docker-compose.yml", verbo, "web"],
+                       cwd=REPO, check=True, capture_output=True)
+    if nuestras:
+        subprocess.run(["docker", "compose", verbo, *nuestras], cwd=REPO, check=True, capture_output=True)
+
+
+def sql(consulta):
+    """Corre una consulta en el primario de Postgres. Solo para preparar un caso que si no
+    tardaría mucho (por ejemplo, que una reserva venza sin esperar los 10 minutos). Los
+    valores ya tienen que venir puestos y revisados (uuid.UUID) en la consulta. Devuelve las
+    filas (como texto) si la consulta trae alguna."""
+    import json
+    import subprocess
+
+    if LOCAL_ENTORNO:
+        import psycopg
+
+        with psycopg.connect("postgresql://ticketstar:ticketstar@127.0.0.1:55432,127.0.0.1:55433/ticketstar"
+                             "?target_session_attrs=read-write", connect_timeout=3) as conn:
+            cursor = conn.execute(consulta)
+            return [tuple(str(v) for v in fila) for fila in cursor.fetchall()] if cursor.description else []
+    lider = json.loads(consul_get("/v1/kv/ticketstar/postgres/lider?raw").text)["nodo"]
+    salida = subprocess.run(["docker", "compose", "exec", "-T", lider, "psql", "-U", "ticketstar", "-d", "ticketstar",
+                             "-v", "ON_ERROR_STOP=1", "-t", "-A", "-F", "\t", "-c", consulta],
+                            cwd=REPO, check=True, capture_output=True, text=True).stdout
+    return [tuple(linea.split("\t")) for linea in salida.splitlines() if linea and not linea.startswith(("UPDATE", "INSERT", "DELETE"))]
+
+
+# --------------------------------------------------------------------------- avisos a los clientes (E6)
+def avisos_de(sitio):
+    """Los avisos (webhooks) que recibió el sitio de un cliente, del más nuevo al más viejo."""
+    import httpx
+
+    url = sitio.replace("://localhost", "://127.0.0.1")  # en Windows, localhost prueba ::1 primero
+    return httpx.get(url + "/avisos.json", verify=contexto_tls(), timeout=5).json()
+
+
+def esperar_aviso(sitio, tipo, campo, valor, segundos=20):
+    """Espera a que el sitio reciba un aviso de ese tipo con datos[campo] == valor.
+    Devuelve (aviso, segundos que tardó)."""
+    def buscar():
+        return next((a for a in avisos_de(sitio) if a["tipo"] == tipo and a["datos"].get(campo) == valor), None)
+    return esperar(buscar, segundos, f"que le llegue al sitio el aviso {tipo} con {campo}={valor}")
 
 
 def consul_get(ruta):

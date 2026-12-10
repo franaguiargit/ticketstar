@@ -18,6 +18,8 @@ services:
       # La clave de la API que nos dio TicketStar (la de la demo; en serio iría en un secreto)
       TICKETSTAR_CLAVE: "${CLAVE_API_TEATRO:-tsk_teatro_demo_9f2c4e1ab7d84c3e}"
       # El sitio también va por HTTPS, con el certificado que le armamos con la CA de desarrollo
+      # Con este secreto verificamos la firma de los avisos de TicketStar (webhooks)
+      TICKETSTAR_SECRETO_WEBHOOK: "${SECRETO_WEBHOOK_TEATRO:-whts_teatro_2b7f4c9e}"
       TLS_CERT: /certs/teatro-avenida.crt
       TLS_KEY: /certs/teatro-avenida.key
       NODE_EXTRA_CA_CERTS: /certs/ca.crt
@@ -25,7 +27,10 @@ services:
     volumes:
       - ../../seguridad/certs/teatro-avenida:/certs:ro
     networks:
-      - ticketstar-publica
+      ticketstar-publica:
+        # Con este nombre nos encuentra TicketStar para mandarnos los avisos
+        aliases:
+          - teatro-avenida
     restart: unless-stopped
 
 networks:

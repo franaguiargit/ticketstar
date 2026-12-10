@@ -17,14 +17,22 @@ services:
       TICKETSTAR_API: https://club-atletico.ticketstar.localhost
       # La clave de la API que nos dio TicketStar (la de la demo; en serio iría en un secreto)
       TICKETSTAR_CLAVE: "${CLAVE_API_CLUB:-tsk_club_demo_51be07c3a9e24f6d}"
+      # La cuenta del club en la pasarela de pagos (de prueba)
+      PASARELA_API: https://pasarela:3003
+      PASARELA_TOKEN: "${PASARELA_TOKEN_CLUB:-pas_test_club_3f58b2c6}"
       # El sitio también va por HTTPS, con el certificado que le armamos con la CA de desarrollo
+      # Con este secreto verificamos la firma de los avisos de TicketStar (webhooks)
+      TICKETSTAR_SECRETO_WEBHOOK: "${SECRETO_WEBHOOK_CLUB:-whts_club_8d1e6a35}"
       TLS_CERT: /certs/club-atletico.crt
       TLS_KEY: /certs/club-atletico.key
       NODE_EXTRA_CA_CERTS: /certs/ca.crt
     volumes:
       - ../../seguridad/certs/club-atletico:/certs:ro
     networks:
-      - ticketstar-publica
+      ticketstar-publica:
+        # Con este nombre nos encuentra TicketStar para mandarnos los avisos
+        aliases:
+          - club-atletico
     restart: unless-stopped
 
 networks:

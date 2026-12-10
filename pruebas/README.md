@@ -15,7 +15,15 @@ Acá están las pruebas que corremos contra el sistema levantado (ver el [README
 | `test_autorizacion.py` | Lo que puede cada credencial: el token del checkout solo sirve para su compra, los tokens modificados no pasan y una clave revocada deja de andar. | pytest y Playwright |
 | `test_panel.py` | El panel del personal: login, roles, bloqueo por intentos, límite del gateway, cookies falsificadas, CSRF y XSS. | pytest y Playwright |
 | `test_puerta.py` | Las entradas con QR: de la compra a la puerta, la entrada usada dos veces (o en tres puertas a la vez), QR modificados o de otro cliente. | pytest y Playwright |
-| `test_fallas.py` | Qué pasa cuando se cae cada pieza: una instancia, el Postgres primario o la réplica, el líder de Consul, RabbitMQ. Tira y prende contenedores con `docker compose kill/start`. Tarda unos 2 minutos. | pytest y Docker (se pueden saltear con `-m "not fallas"`) |
+| `test_fallas.py` | Qué pasa cuando se cae cada pieza: una instancia, el Postgres primario o la réplica, el líder de Consul, RabbitMQ, la pasarela lenta (circuit breaker), pagos, órdenes en medio de un pago y facturación. Tira y prende contenedores con `docker compose kill/start`. Tarda unos 4 minutos. | pytest y Docker (se pueden saltear con `-m "not fallas"`) |
+| `test_pagos.py` | Los pagos con la pasarela de prueba: tarjeta rechazada y aprobada en el checkout y en el club, avisos de la pasarela falsos, repetidos o que mienten, reserva cancelada mientras se paga (se devuelve), dos pagos para la misma reserva. | pytest, Playwright y la pasarela (`pasarela-demo`) |
+| `test_avisos.py` | Los avisos al sistema del cliente (webhooks firmados): que lleguen, que el sitio rechace los mal firmados, el vencimiento activo de las reservas, un aviso publicado dos veces y el sitio del cliente caído. | pytest y Playwright |
+| `test_facturacion.py` | Que cada compra se sume a lo que le facturamos a su cliente y que lo vea solo el admin. | pytest y Playwright |
+| `test_fila.py` | La fila de espera: de a tandas y en orden, sin turno no se reserva, el admin la prende desde el panel, y el escenario principal de la Entrega 1 de punta a punta en el navegador. | pytest y Playwright |
+| `test_cache.py` | La caché de la cartelera en el gateway: por cliente, revisando el permiso, y que se siga viendo si eventos se cae. | pytest |
+| `carga/` | Pruebas de carga con k6: la cartelera, reservas con 1 y 2 instancias, y la apertura de venta con fila. Resultados en `docs/entrega-6/carga.md`. | k6 |
+
+La lista de qué prueba cubre cada escenario de la Entrega 1 y cada punto de cada entrega está en [CASOS.md](CASOS.md).
 
 ## El caso de concurrencia
 

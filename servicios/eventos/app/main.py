@@ -18,6 +18,7 @@ from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
 
 from comun import consul
+from comun.salud import EstadoBase
 from .base import conectar, esperar_base
 from .datos_demo import crear_tablas_y_datos
 
@@ -32,8 +33,13 @@ CAPACIDAD = (
 )
 
 
+
+estado_base = EstadoBase()  # lo que contesta /salud sobre la base
+
+
 @asynccontextmanager
 async def lifespan(app):
+    estado_base.arrancar(conectar)
     esperar_base()
     crear_tablas_y_datos()
     # Recién cuando la base está lista nos anotamos en Consul para que nos encuentren
@@ -58,13 +64,9 @@ def cliente_del_pedido(x_cliente):
 
 
 @app.get("/salud")
-def salud():
-    base = "ok"
-    try:
-        with conectar() as conn:
-            conn.execute("SELECT 1")
-    except psycopg.OperationalError:
-        base = "sin conexion"
+async def salud():
+    # async y sin consultar la base acá: ver comun/salud.py (Entrega 6)
+    base = estado_base.estado
     return {"servicio": "eventos", "estado": "ok", "base": base, "instancia": INSTANCIA}
 
 

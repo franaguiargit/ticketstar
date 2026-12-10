@@ -28,6 +28,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
 
 from comun import consul
+from comun.salud import EstadoBase
 
 from . import claves, datos_demo, entradas, panel
 from .base import anotar, conectar, crear_tablas, esperar_base
@@ -50,9 +51,11 @@ RUTAS_CHECKOUT = [
     ("GET", re.compile(rf"^/v1/reservas/{UUID}$")),
     ("DELETE", re.compile(rf"^/v1/reservas/{UUID}$")),
     ("POST", re.compile(rf"^/v1/reservas/{UUID}/confirmar$")),
-    ("POST", re.compile(rf"^/v1/reservas/{UUID}/pago$")),
+    ("POST", re.compile(r"^/v1/pagos$")),
+    ("GET", re.compile(rf"^/v1/pagos/{UUID}$")),
     ("GET", re.compile(rf"^/v1/ordenes/{UUID}$")),
     ("GET", re.compile(rf"^/v1/sesiones/{UUID}/turno$")),
+    ("POST", re.compile(rf"^/v1/sesiones/{UUID}/turno$")),
 ]
 
 # Las claves de la API se consultan en cada pedido: guardamos el resultado unos
@@ -61,8 +64,13 @@ CACHE_SEGUNDOS = 10
 _cache_claves = {}
 
 
+
+estado_base = EstadoBase()  # lo que contesta /salud sobre la base
+
+
 @asynccontextmanager
 async def lifespan(app):
+    estado_base.arrancar(conectar)
     esperar_base()
     crear_tablas()
     datos_demo.cargar()
@@ -87,13 +95,9 @@ async def base_caida(request, exc):
 
 
 @app.get("/salud")
-def salud():
-    base = "ok"
-    try:
-        with conectar() as conn:
-            conn.execute("SELECT 1")
-    except psycopg.OperationalError:
-        base = "sin conexion"
+async def salud():
+    # async y sin consultar la base acá: ver comun/salud.py (Entrega 6)
+    base = estado_base.estado
     return {"servicio": "acceso", "estado": "ok", "base": base, "instancia": INSTANCIA}
 
 
@@ -361,16 +365,39 @@ def ver_ventas(request: Request):
         return html(panel.ventas(usuario, nombre, None, {}, error="No pudimos consultar las ventas en este momento."))
     facturacion = None
     try:
-        respuesta = consul.llamar("facturacion", "GET", f"/interno/facturacion/{usuario['cliente']}")
+        respuesta = consul.llamar("facturacion", "GET", f"/interno/facturacion/{usuario['cliente']}",
+                                  reintentar_en=(503,))
         if respuesta.status_code == 200:
             facturacion = respuesta.json()
     except consul.ServicioNoDisponible:
-        pass  # si facturación está caído, el panel se ve igual (sin ese recuadro)
+        pass  # si facturación está caído, el panel lo dice y muestra el resto igual
     with conectar() as conn:
         ingresos = {f["funcion_id"]: f["cuantos"] for f in conn.execute(
             "SELECT funcion_id, count(*) AS cuantos FROM ingresos WHERE cliente = %s GROUP BY funcion_id",
             (usuario["cliente"],))}
     return html(panel.ventas(usuario, nombre, datos, ingresos, facturacion))
+
+
+@app.post("/panel/funciones/{funcion_id}/fila", include_in_schema=False)
+async def cambiar_fila(request: Request, funcion_id: int):
+    """Entrega 6: el admin prende o apaga la fila de espera de una función (la lleva órdenes)."""
+    usuario = exigir(request, "admin")
+    datos = await formulario(request)
+    activa = datos.get("accion") == "prender"
+    try:
+        tanda = max(0, min(500, int(datos.get("tanda") or 0)))
+    except ValueError:
+        tanda = 0
+    try:
+        respuesta = consul.llamar("ordenes", "POST", f"/interno/funciones/{funcion_id}/fila",
+                                  json={"activa": activa, "tanda": tanda}, headers={"X-Cliente": usuario["cliente"]})
+    except consul.ServicioNoDisponible:
+        return html(panel.ventas(usuario, nombre_cliente(usuario["cliente"]), None, {},
+                                 error="No pudimos cambiar la fila de espera en este momento."))
+    if respuesta.status_code == 200:
+        anotar(usuario["cliente"], usuario["usuario"], "fila de espera " + ("prendida" if activa else "apagada"),
+               str(funcion_id))
+    return RedirectResponse("/panel/ventas", status_code=303)
 
 
 def lista_usuarios(cliente):

@@ -108,6 +108,8 @@ services:
       RABBITMQ_URL: amqps://ticketstar:ticketstar@rabbitmq:5671/
       # Cuánto dura una reserva sin pagar antes de soltar las butacas (10 minutos)
       SEGUNDOS_RESERVA: "${SEGUNDOS_RESERVA:-600}"
+      # Cuánto se espera después de vencer para soltar las butacas y avisar (Entrega 6)
+      SEGUNDOS_GRACIA: "${SEGUNDOS_GRACIA:-60}"
       # Solo para la demo de concurrencia (ver pruebas/README.md). Normalmente en 0.
       RESERVA_SIN_CONTROL: "${RESERVA_SIN_CONTROL:-0}"
     volumes:
@@ -117,6 +119,33 @@ services:
     environment:
       <<: *entorno-ordenes
       INSTANCIA: ordenes-2
+
+  # Pagos (Entrega 6): cobra con la cuenta de la pasarela de cada cliente, recibe los
+  # avisos de la pasarela y confirma la compra en órdenes (o devuelve la plata). Está
+  # también en la red pública porque le habla a la pasarela, que es de otra empresa.
+  pagos-1: &pagos
+    <<: *servicio
+    build:
+      context: ./servicios
+      dockerfile: pagos/Dockerfile
+    environment: &entorno-pagos
+      <<: *entorno
+      INSTANCIA: pagos-1
+      URL_PUBLICA: "https://{cliente}.ticketstar.localhost:${PUERTO_GATEWAY:-443}"
+      PASARELA_API: https://pasarela:3003
+      URL_AVISOS: "https://{cliente}.ticketstar.localhost"
+      # Desde la Entrega 6 pagos también publica avisos (pago.reembolsado)
+      RABBITMQ_URL: amqps://ticketstar:ticketstar@rabbitmq:5671/
+    volumes:
+      - ./seguridad/certs/pagos:/certs:ro
+    networks:
+      - interna
+      - publica
+  pagos-2:
+    <<: *pagos
+    environment:
+      <<: *entorno-pagos
+      INSTANCIA: pagos-2
 
   # Credenciales: claves de la API de los clientes, tokens del checkout, usuarios del
   # personal (panel) y validación de las entradas en la puerta. Dos instancias.
@@ -149,6 +178,26 @@ services:
       SMTP_PORT: "1025"
     volumes:
       - ./seguridad/certs/notificaciones:/certs:ro
+    # También en la red pública: desde la Entrega 6 les avisa a los sistemas de los
+    # clientes (webhooks), que están afuera
+    networks:
+      - interna
+      - publica
+
+  # Facturación (Entrega 6): cuenta las entradas que vendió cada cliente para cobrarle el
+  # cargo por entrada. Escucha orden.confirmada; si está caído nadie deja de comprar, los
+  # avisos esperan en la cola. Una sola instancia: no está en el camino de la compra.
+  facturacion:
+    <<: *servicio
+    build:
+      context: ./servicios
+      dockerfile: facturacion/Dockerfile
+    environment:
+      <<: *entorno
+      INSTANCIA: facturacion-1
+      RABBITMQ_URL: amqps://ticketstar:ticketstar@rabbitmq:5671/
+    volumes:
+      - ./seguridad/certs/facturacion:/certs:ro
 
   # Registro de servicios: 3 servidores con Raft. Si se cae uno, los otros dos siguen
   # (y eligen líder nuevo si el caído era el líder). Tienen IP fija porque el gateway los

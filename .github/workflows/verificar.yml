@@ -24,6 +24,8 @@ jobs:
           -r servicios/ordenes/requirements.txt
           -r servicios/notificaciones/requirements.txt
           -r servicios/acceso/requirements.txt
+          -r servicios/pagos/requirements.txt
+          -r servicios/facturacion/requirements.txt
       - name: Verificar los contratos
         run: python contratos/verificar.py
 
@@ -38,6 +40,7 @@ jobs:
           docker compose up -d --build
           docker compose -f clientes-demo/teatro-avenida/docker-compose.yml up -d --build
           docker compose -f clientes-demo/club-atletico/docker-compose.yml up -d --build
+          docker compose -f pasarela-demo/docker-compose.yml up -d --build
       - name: Esperar a que esté todo andando (Postgres replicado y los servicios anotados en Consul)
         run: |
           CA=seguridad/certs/ca.crt
@@ -46,6 +49,9 @@ jobs:
                  -H "Authorization: Bearer tsk_teatro_demo_9f2c4e1ab7d84c3e" \
                  https://teatro-avenida.ticketstar.localhost/v1/eventos > /dev/null \
                && [ "$(curl -s --cacert $CA 'https://127.0.0.1:8501/v1/health/service/ordenes?passing=true' | grep -o '"ServiceID"' | wc -l)" = "2" ] \
+               && [ "$(curl -s --cacert $CA 'https://127.0.0.1:8501/v1/health/service/pagos?passing=true' | grep -o '"ServiceID"' | wc -l)" = "2" ] \
+               && curl -sf --cacert $CA https://localhost:3003/ > /dev/null \
+               && [ "$(curl -s --cacert $CA 'https://127.0.0.1:8501/v1/health/service/facturacion?passing=true' | grep -o '"ServiceID"' | wc -l)" = "1" ] \
                && [ "$(curl -s --cacert $CA 'https://127.0.0.1:8501/v1/kv/ticketstar/postgres/sincronica?raw')" != "" ] \
                && curl -sf --cacert $CA https://localhost:3001/salud > /dev/null \
                && curl -sf --cacert $CA https://localhost:3002/salud > /dev/null; then
@@ -63,7 +69,7 @@ jobs:
         run: |
           pip install -r pruebas/requirements.txt
           python -m playwright install --with-deps chromium
-      - name: Todas las pruebas (contratos, navegador, seguridad, puerta y fallas)
+      - name: Todas las pruebas (contratos, navegador, seguridad, puerta, pagos, avisos, facturación y fallas)
         env:
           CONSUL_URL: https://127.0.0.1:8501,https://127.0.0.1:8502,https://127.0.0.1:8503
         run: pytest pruebas -v

@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from cryptography.hazmat.primitives.asymmetric import ed25519
 from playwright.sync_api import expect
 
-from ayuda import CASILLA, SITIO_CLUB, SITIO_TEATRO, Panel, comprar, esperar_mail, ingresar_panel
+from ayuda import CASILLA, SITIO_CLUB, SITIO_TEATRO, Panel, comprar, esperar_mail, ingresar_panel, pagar_en_la_pasarela
 
 
 def b64(datos):
@@ -28,8 +28,8 @@ def test_compra_en_el_checkout_y_entrada_en_la_puerta(page, browser):
     page.locator("button.butaca.libre").last.click()
     page.click("#reservar")
     expect(page.locator("#paso-pagar")).to_be_visible()
-    page.click("#pagar")
-    expect(page.locator("#paso-listo")).to_be_visible()
+    pagar_en_la_pasarela(page)
+    expect(page.locator("#paso-listo")).to_be_visible(timeout=15000)
 
     # Un QR por butaca
     entradas = page.locator("#listo-entradas .entrada")

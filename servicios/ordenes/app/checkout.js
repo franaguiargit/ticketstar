@@ -11,6 +11,7 @@ let precios = {};
 let reserva = datos.reserva;
 let reloj = null;
 let refresco = null;
+let esperaTurno = null;    // Entrega 6: el timer de la sala de espera
 
 async function api(metodo, ruta, cuerpo) {
   try {
@@ -46,7 +47,8 @@ function avisar(texto) {
 function mostrar(paso) {
   clearInterval(refresco);
   clearInterval(reloj);
-  for (const nombre of ["elegir", "pagar", "listo"]) {
+  clearTimeout(esperaTurno);
+  for (const nombre of ["elegir", "pagar", "esperando", "listo"]) {
     $("paso-" + nombre).hidden = nombre !== paso;
   }
 }
@@ -79,10 +81,54 @@ async function cambiarFuncion() {
   elegidas.clear();
   botones = {};
   $("mapa").innerHTML = "";
+  clearTimeout(esperaTurno);
+  // Entrega 6: si la función tiene fila de espera, primero se saca turno y se espera
+  const turno = await api("POST", `/v1/sesiones/${datos.sesion_id}/turno`, { funcion_id: funcionId });
+  if (turno.estado === 200 && turno.datos.estado === "esperando") {
+    mostrarFila(turno.datos);
+    return;
+  }
+  salirDeLaFila();
   await cargarMapa();
 }
 
+// ---------------------------------------------------------------- la sala de espera (Entrega 6)
+function mostrarFila(turno) {
+  $("sala-de-espera").hidden = false;
+  $("zona-butacas").hidden = true;
+  const n = turno.adelante;
+  $("fila-adelante").textContent = n === 0 ? "Sos el próximo en entrar."
+    : `Hay ${n} ${n === 1 ? "persona" : "personas"} adelante tuyo.`;
+  $("fila-espera").textContent = (turno.tanda === 1 ? "Entra 1 persona" : `Entran ${turno.tanda} personas`) + ` cada ${turno.cada_segundos} segundos, `
+    + `así que calculamos unos ${turno.espera_estimada} segundos.`;
+  esperaTurno = setTimeout(revisarTurno, 2000);
+}
+
+async function revisarTurno() {
+  const funcion = funcionId;
+  const r = await api("GET", `/v1/sesiones/${datos.sesion_id}/turno?funcion_id=${funcion}`);
+  if (funcion !== funcionId) return;  // mientras tanto eligió otra función
+  if (r.estado === 200 && r.datos.estado === "esperando") {
+    mostrarFila(r.datos);
+  } else if (r.estado === 404 || (r.estado === 200 && r.datos.estado === "vencido")) {
+    await cambiarFuncion();  // vuelve a sacar turno
+  } else if (r.estado !== 200) {
+    $("fila-espera").textContent = "Se cortó la conexión con TicketStar. Seguís en la fila, reintentamos solos.";
+    esperaTurno = setTimeout(revisarTurno, 4000);
+  } else {
+    salirDeLaFila();
+    avisar("¡Es tu turno! Elegí tus butacas.");
+    await cargarMapa();
+  }
+}
+
+function salirDeLaFila() {
+  $("sala-de-espera").hidden = true;
+  $("zona-butacas").hidden = false;
+}
+
 async function cargarMapa() {
+  if (!$("sala-de-espera").hidden) return;  // en la fila todavía no se ven las butacas
   const r = await api("GET", `/v1/funciones/${funcionId}/butacas`);
   if (r.estado !== 200) {
     avisar(`No pudimos cargar las butacas (${r.datos.detail}).`);
@@ -172,6 +218,12 @@ $("reservar").onclick = async () => {
     mostrarPago();
     return;
   }
+  // Si se le pasó el turno de la fila sin reservar, vuelve a la fila
+  if (r.estado === 409 && String(r.datos.detail).includes("fila de espera")) {
+    avisar(r.datos.detail);
+    await cambiarFuncion();
+    return;
+  }
   // Si otra persona llegó antes, la API contesta 409. Al volver a pedir el mapa, la
   // butaca que perdimos sale de la selección y se avisa cuál fue
   avisar("");
@@ -199,22 +251,54 @@ function mostrarPago() {
   reloj = setInterval(actualizarReloj, 1000);
 }
 
+// Pagar (Entrega 6): pedimos el pago al servicio de pagos, que arma el cobro en la
+// pasarela con la cuenta del cliente, y mandamos a la persona a la página de la pasarela.
+// Después la pasarela la trae de vuelta acá con ?pago=<id>.
 $("pagar").onclick = async () => {
   $("pagar").disabled = true;
-  const r = await api("POST", `/v1/reservas/${reserva.id}/confirmar`);
-  $("pagar").disabled = false;
-  if (r.estado === 200) {
-    avisar("");
-    mostrarListo(r.datos);
+  const r = await api("POST", "/v1/pagos", { reserva_id: reserva.id });
+  if (r.estado === 201) {
+    location.href = r.datos.url_pago;
     return;
   }
-  const detalle = r.datos.detail || "No pudimos confirmar la compra.";
+  $("pagar").disabled = false;
+  const detalle = r.datos.detail || "No pudimos iniciar el pago.";
   if (r.estado === 409) {
     reserva = null;
     await elegirButacas();
   }
   avisar(detalle);
 };
+
+// Volvimos de la pasarela: preguntamos cómo quedó el pago hasta saberlo
+async function esperarPago(pagoId) {
+  mostrar("esperando");
+  history.replaceState(null, "", location.pathname);
+  for (let intento = 0; intento < 60; intento++) {
+    const r = await api("GET", `/v1/pagos/${pagoId}`);
+    const estado = r.estado === 200 ? r.datos.estado : null;
+    if (estado === "confirmado") {
+      location.reload();   // la página ya viene con la compra y las entradas
+      return;
+    }
+    if (estado === "rechazado" || (estado === "pendiente" && datos.estado_pasarela !== "aprobado" && intento >= 2)) {
+      if (reserva) mostrarPago();
+      else await elegirButacas();
+      avisar(estado === "rechazado" ? "La pasarela rechazó el pago. Probá con otra tarjeta."
+                                    : "No se completó el pago. Podés intentarlo de nuevo.");
+      return;
+    }
+    if (estado === "reembolsado") {
+      reserva = null;
+      await elegirButacas();
+      avisar(`${r.datos.detail || "No pudimos confirmar la compra."} Ya pedimos la devolución de ${plata(r.datos.monto)} a la pasarela.`);
+      return;
+    }
+    await new Promise((listo) => setTimeout(listo, 1000));
+  }
+  $("esperando-texto").textContent = "La pasarela todavía no nos confirmó el pago. Cuando lo haga, " +
+    "la compra se confirma sola y te llega el mail con las entradas.";
+}
 
 $("cancelar").onclick = async () => {
   await api("DELETE", `/v1/reservas/${reserva.id}`);
@@ -243,6 +327,9 @@ function mostrarListo(orden) {
   }
 }
 
+const pagoEnCurso = new URLSearchParams(location.search).get("pago");
+datos.estado_pasarela = new URLSearchParams(location.search).get("estado");
 if (datos.orden) mostrarListo(datos.orden);
+else if (pagoEnCurso) esperarPago(pagoEnCurso);
 else if (reserva) mostrarPago();
 else elegirButacas();

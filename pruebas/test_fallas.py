@@ -7,10 +7,11 @@ se miden son los del informe. Necesitan poder apagar y prender cosas: docker com
 """
 import json
 import time
+import uuid
 
 import pytest
 
-from ayuda import LOCAL_ENTORNO, Panel, comprar, consul_get, controlar, esperar, esperar_mail
+from ayuda import GATEWAY, LOCAL_ENTORNO, PASARELA, Panel, comprar, consul_get, controlar, esperar, esperar_mail, sql
 
 pytestmark = pytest.mark.fallas
 
@@ -38,9 +39,23 @@ def vende(cliente):
 
 
 def esperar_todo_sano(cliente, segundos=90):
-    esperar(lambda: len(sanas("ordenes")) == 2 and len(sanas("acceso")) == 2 and sanas("eventos"),
+    esperar(lambda: len(sanas("ordenes")) == 2 and len(sanas("acceso")) == 2 and len(sanas("pagos")) == 2
+            and sanas("eventos") and sanas("facturacion"),
             segundos, "todas las instancias sanas en Consul")
     esperar(lambda: vende(cliente), segundos, "que se pueda comprar")
+
+
+def nueva_reserva(cliente, usuario):
+    funcion = cliente.una_funcion()
+    reserva = cliente.reservar(cliente.abrir_sesion(usuario), funcion, cliente.libres(funcion, 1))
+    assert reserva.status == 201, reserva.text()
+    return reserva.json()
+
+
+def pagar_preferencia(api, url_pago):
+    """Lo que hace la persona en la página de la pasarela (forma A), sin navegador."""
+    preferencia = url_pago.rsplit("/", 1)[1]
+    return api.post(f"{PASARELA}/pagar/{preferencia}", form={"tarjeta": "4111111111111111", "titular": "Ana"})
 
 
 # --------------------------------------------------------------------------- servicios
@@ -184,3 +199,107 @@ def test_hay_un_solo_primario_y_es_el_del_candado():
             primarios[nodo] = not conn.execute("SELECT pg_is_in_recovery()").fetchone()[0]
     assert sum(primarios.values()) == 1, primarios
     assert primarios[lider_postgres()]
+
+
+# --------------------------------------------------------------------------- pagos (Entrega 6)
+def test_la_pasarela_anda_lenta_y_se_abre_el_circuit_breaker(api, teatro):
+    """La pasarela tarda más que nuestro timeout. Después de 3 fallas seguidas cada
+    instancia de pagos deja de llamarla y contesta 503 enseguida, sin dejar a la persona
+    esperando. El resto del sistema sigue, la reserva no se pierde y cuando la pasarela
+    se arregla los pagos vuelven solos."""
+    esperar_todo_sano(teatro)
+    reserva = nueva_reserva(teatro, "socio-circuit-breaker")
+
+    def modo(**cambios):
+        api.post(f"{PASARELA}/prueba/modo", data={"demora": 0, "fallar": False, **cambios})
+
+    modo(demora=5)  # el timeout de pagos con la pasarela es de 3 s
+    tiempos = []
+    try:
+        for _ in range(12):
+            inicio = time.time()
+            respuesta = teatro.post("/v1/pagos", {"reserva_id": reserva["id"]})
+            tiempos.append(time.time() - inicio)
+            assert respuesta.status == 503 and "no están disponibles" in respuesta.json()["detail"]
+            if len(tiempos) >= 3 and max(tiempos[-3:]) < 0.5:
+                break
+        else:
+            raise AssertionError(f"el circuito no se abrió: {[round(t, 1) for t in tiempos]}")
+        estados = {api.get(f"{GATEWAY}/estado/pagos").json()["pasarela"] for _ in range(6)}
+        assert "abierto" in estados
+        # Con el circuito abierto el resto sigue andando y la reserva sigue guardada
+        assert teatro.get("/v1/eventos").status == 200
+        assert teatro.get(f"/v1/reservas/{reserva['id']}").json()["estado"] == "activa"
+    finally:
+        modo()
+    arreglo = time.time()
+    esperar(lambda: teatro.post("/v1/pagos", {"reserva_id": reserva["id"]}).status == 201, 60,
+            "que los pagos vuelvan a andar")
+    lentos = [t for t in tiempos if t >= 2.5]
+    print(f"{len(lentos)} pedidos esperaron el timeout (~{min(lentos):.1f} s); con el circuito abierto "
+          f"el 503 salió en {min(tiempos) * 1000:.0f} ms; volvió a andar {time.time() - arreglo:.0f} s "
+          f"después de arreglar la pasarela")
+    teatro.delete(f"/v1/reservas/{reserva['id']}")
+
+
+def test_sin_pagos_se_ve_la_cartelera_y_se_reserva(teatro):
+    """Lo que dijimos en la E0: si falla pagos, el resto (por ejemplo la cartelera) sigue."""
+    esperar_todo_sano(teatro)
+    controlar("matar", "pagos-1", "pagos-2")
+    try:
+        assert teatro.get("/v1/eventos").status == 200
+        reserva = nueva_reserva(teatro, "socio-sin-pagos")
+        assert teatro.post("/v1/pagos", {"reserva_id": reserva["id"]}).status == 503
+        assert teatro.post(f"/v1/reservas/{reserva['id']}/confirmar").status == 503
+    finally:
+        controlar("arrancar", "pagos-1", "pagos-2")
+    esperar(lambda: len(sanas("pagos")) == 2, 60, "que pagos vuelva a la lista de Consul")
+    # La reserva no se perdió: se paga apenas vuelve
+    assert teatro.pagar(reserva).json()["estado"] == "confirmado"
+
+
+def test_si_ordenes_esta_caido_cuando_se_aprueba_el_pago_se_confirma_cuando_vuelve(api, teatro):
+    """La saga no pierde la plata cobrada: el pago queda aprobado y el reconciliador de
+    pagos le pide a órdenes que confirme cuando vuelve."""
+    esperar_todo_sano(teatro)
+    reserva = nueva_reserva(teatro, "socio-saga")
+    pago = teatro.post("/v1/pagos", {"reserva_id": reserva["id"]}).json()
+    controlar("matar", "ordenes-1", "ordenes-2")
+    try:
+        assert pagar_preferencia(api, pago["url_pago"]).status == 200
+        estado, _ = esperar(lambda: teatro.get(f"/v1/pagos/{pago['id']}").json()["estado"] == "aprobado", 20,
+                            "que el pago quede aprobado (cobrado, sin confirmar)")
+    finally:
+        controlar("arrancar", "ordenes-1", "ordenes-2")
+    vuelta = time.time()
+    esperar(lambda: teatro.get(f"/v1/pagos/{pago['id']}").json()["estado"] == "confirmado", 90,
+            "que el pago se confirme cuando vuelve órdenes")
+    print(f"cobrado con órdenes caído; se confirmó {time.time() - vuelta:.0f} s después de prender órdenes")
+
+
+def test_sin_facturacion_se_compra_igual_y_se_factura_cuando_vuelve(teatro):
+    """Facturación no está en el camino de la compra: si se cae, se sigue vendiendo, el
+    panel lo dice y las ventas se suman cuando vuelve (esperan en la cola de RabbitMQ)."""
+    from test_avisos import facturado
+
+    esperar_todo_sano(teatro)
+    panel = Panel("teatro-avenida", "admin")
+    antes, _ = esperar(lambda: facturado(panel), 30, "que el panel muestre la facturación")
+    controlar("matar", "facturacion")
+    try:
+        ordenes = [vende(teatro), vende(teatro)]
+        assert None not in ordenes
+        html, _ = esperar(lambda: (h := panel.http.get("/panel/ventas").text) and "no está disponible" in h and h,
+                          30, "que el panel diga que la facturación no está disponible")
+        assert 'id="ventas"' in html  # el resto del panel se ve igual
+    finally:
+        controlar("arrancar", "facturacion")
+    # Se miran esas dos órdenes y no solo el total: la compra que hace esperar_todo_sano puede
+    # llegar a facturación un instante después de leer "antes".
+    ids = ", ".join(f"'{uuid.UUID(orden['id'])}'" for orden in ordenes)
+    _, tardo = esperar(lambda: sql(f"SELECT count(*) FROM facturacion.ventas WHERE orden_id IN ({ids})") == [("2",)],
+                       60, "que se sumen las dos compras cuando vuelve facturación")
+    # Y el panel lo muestra en cuanto Consul vuelve a dar a facturación por sana
+    esperar(lambda: (d := facturado(panel))[0] >= antes[0] + 2 and d[1] >= antes[1] + 2 * 350, 30,
+            "que el panel muestre las dos compras facturadas")
+    print(f"facturación sumó las 2 compras {tardo:.1f} s después de volver")

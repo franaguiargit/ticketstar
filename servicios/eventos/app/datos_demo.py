@@ -46,6 +46,9 @@ EVENTOS_DEMO = [
      "Sala principal", [(10, 20), (17, 20)]),
     ("teatro-avenida", "Noche de stand up", "Cuatro comediantes en una misma noche.",
      "Sala chica", [(5, 22)]),
+    # Entrega 6: la función de mucha demanda, para mostrar la fila de espera
+    ("teatro-avenida", "Concierto de fin de año", "La orquesta del teatro despide el año. Se espera mucha demanda.",
+     "Sala principal", [(20, 21)]),
     ("club-atletico", "Final del torneo", "Partido final de la primera división local.",
      "Estadio del club", [(12, 17)]),
     ("club-atletico", "Recital de verano", "Bandas locales en el campo de deportes.",
@@ -93,10 +96,14 @@ def crear_tablas_y_datos():
         conn.execute("SELECT pg_advisory_xact_lock(1001)")
         conn.execute(TABLAS)
 
-        ya_cargado = conn.execute("SELECT count(*) AS n FROM eventos.eventos").fetchone()["n"]
-        if not ya_cargado:
-            hoy = datetime.now().replace(minute=0, second=0, microsecond=0)
-            for cliente, nombre, descripcion, lugar, funciones in EVENTOS_DEMO:
+        # Carga los eventos de prueba que falten (desde la Entrega 6 se pueden sumar eventos
+        # nuevos a una base que ya tenía la cartelera de antes)
+        hoy = datetime.now().replace(minute=0, second=0, microsecond=0)
+        cargados = 0
+        for cliente, nombre, descripcion, lugar, funciones in EVENTOS_DEMO:
+            if conn.execute("SELECT 1 FROM eventos.eventos WHERE cliente = %s AND nombre = %s",
+                            (cliente, nombre)).fetchone() is None:
+                cargados += 1
                 evento_id = conn.execute(
                     "INSERT INTO eventos.eventos (cliente, nombre, descripcion, lugar) "
                     "VALUES (%s, %s, %s, %s) RETURNING id",
@@ -108,6 +115,7 @@ def crear_tablas_y_datos():
                         "INSERT INTO eventos.funciones (evento_id, fecha) VALUES (%s, %s)",
                         (evento_id, fecha),
                     )
-            print("Cartelera de prueba cargada", flush=True)
+        if cargados:
+            print(f"Cartelera de prueba cargada ({cargados} eventos)", flush=True)
 
         cargar_sectores(conn)

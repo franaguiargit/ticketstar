@@ -30,6 +30,35 @@ class ErrorTicketStar extends Error {
 const CLAVE_API = process.env.TICKETSTAR_CLAVE || "tsk_club_demo_51be07c3a9e24f6d";
 const CABECERAS = { Authorization: `Bearer ${CLAVE_API}` };
 
+// La cuenta del club en la pasarela de pagos (Entrega 6). El club cobra con su cuenta y
+// después le pasa a TicketStar el id del pago, que TicketStar verifica con la pasarela.
+const PASARELA_API = process.env.PASARELA_API || "https://pasarela:3003";
+const PASARELA_TOKEN = process.env.PASARELA_TOKEN || "pas_test_club_3f58b2c6";
+// Las tarjetas que el socio tiene guardadas en el club (de prueba: la segunda se rechaza)
+const TARJETAS = { "1111": "4111111111111111", "0002": "4000000000000002" };
+
+async function cobrarEnLaPasarela(reserva, tarjeta) {
+  let respuesta;
+  try {
+    respuesta = await fetch(PASARELA_API + "/v1/pagos", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${PASARELA_TOKEN}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        monto: reserva.total,
+        descripcion: `${reserva.evento} - ${reserva.butacas.join(", ")}`,
+        referencia_externa: reserva.id,   // así TicketStar sabe de qué reserva es el pago
+        tarjeta,
+        url_notificacion: TICKETSTAR_API + "/webhooks/pasarela",
+      }),
+      signal: AbortSignal.timeout(5000),
+    });
+  } catch {
+    throw new ErrorTicketStar("La pasarela de pagos no responde. Probá de nuevo en un rato.", 503);
+  }
+  if (!respuesta.ok) throw new ErrorTicketStar("La pasarela de pagos no está disponible", 503);
+  return respuesta.json();
+}
+
 async function llamarTicketStar(metodo, ruta, cuerpo) {
   let respuesta;
   try {
@@ -104,7 +133,7 @@ function pagina(titulo, contenido) {
 </style>
 </head>
 <body>
-<header><h1>Club Atlético</h1><p>Socio: ${escapar(SOCIO.nombre)} (${escapar(SOCIO.id)}) · <a href="/">Partidos y eventos</a> · <a href="/mis-entradas">Mis entradas</a></p></header>
+<header><h1>Club Atlético</h1><p>Socio: ${escapar(SOCIO.nombre)} (${escapar(SOCIO.id)}) · <a href="/">Partidos y eventos</a> · <a href="/mis-entradas">Mis entradas</a> · <a href="/avisos">Avisos</a></p></header>
 <main>${contenido}</main>
 <footer>Venta de entradas powered by TicketStar</footer>
 </body>
@@ -177,8 +206,12 @@ async function paginaReserva(reservaId, error) {
         <tr><td>Ubicaciones</td><td id="ubicaciones">${reserva.butacas.map(escapar).join(", ")}</td></tr>
         <tr><td>Total</td><td id="total">${pesos(reserva.total)}</td></tr>
       </table>
-      <p class="gris">La reserva se mantiene hasta las ${hora}. El pago lo hace el club con su propia pasarela (en esta prueba es simulado).</p>
+      <p class="gris">La reserva se mantiene hasta las ${hora}. El pago lo cobra el club con su cuenta de la pasarela.</p>
       <form method="post" action="/reserva/${reserva.id}/pagar" style="display:inline">
+        <select name="tarjeta" id="tarjeta">
+          <option value="1111">Tarjeta terminada en 1111</option>
+          <option value="0002">Tarjeta terminada en 0002</option>
+        </select>
         <button class="boton" id="pagar">Pagar con la tarjeta del socio</button></form>
       <form method="post" action="/reserva/${reserva.id}/cancelar" style="display:inline">
         <button class="boton claro">Cancelar</button></form>
@@ -227,13 +260,24 @@ async function reservar(formulario) {
   }
 }
 
-async function pagar(reservaId) {
-  // Acá el club cobraría con su pasarela. Si el pago sale bien, le confirma la compra a TicketStar
+async function pagar(reservaId, formulario) {
+  // 1. El club cobra con su cuenta de la pasarela. 2. Le pasa el pago a TicketStar, que lo
+  // verifica con la pasarela y confirma la compra (o la devuelve si la reserva ya no vale)
+  const volver = (texto) => `/reserva/${encodeURIComponent(reservaId)}?error=` + encodeURIComponent(texto);
   try {
-    const orden = await llamarTicketStar("POST", `/v1/reservas/${encodeURIComponent(reservaId)}/confirmar`); // confirmarReserva
-    return "/mis-entradas?compra=" + encodeURIComponent(orden.codigo);
+    const reserva = await llamarTicketStar("GET", `/v1/reservas/${encodeURIComponent(reservaId)}`); // verReserva
+    const cobro = await cobrarEnLaPasarela(reserva, TARJETAS[formulario.get("tarjeta")] || TARJETAS["1111"]);
+    if (cobro.estado !== "aprobado") return volver("La tarjeta fue rechazada. Probá con otra.");
+    const pago = await llamarTicketStar("POST", "/v1/pagos", { reserva_id: reservaId, pago_pasarela: cobro.id }); // pagarReserva
+    if (pago.estado === "confirmado") {
+      const orden = await llamarTicketStar("GET", `/v1/ordenes/${encodeURIComponent(pago.orden_id)}`); // verOrden
+      return "/mis-entradas?compra=" + encodeURIComponent(orden.codigo);
+    }
+    if (pago.estado === "reembolsado") return volver(pago.detalle || "No se pudo confirmar la compra y se devolvió el pago.");
+    // aprobado: TicketStar lo va a confirmar apenas pueda; la compra aparece en "Mis entradas"
+    return "/mis-entradas";
   } catch (error) {
-    if (error.estado === 409) return `/reserva/${encodeURIComponent(reservaId)}?error=` + encodeURIComponent(error.message);
+    if ([402, 409, 422, 503].includes(error.estado)) return volver(error.message);
     throw error;
   }
 }
@@ -266,6 +310,73 @@ function redirigir(res, destino) {
 
 // Desde la Entrega 5 el sitio se sirve por HTTPS (TLS_CERT y TLS_KEY) y, al llamar a
 // TicketStar, Node verifica nuestro certificado (la CA va en NODE_EXTRA_CA_CERTS).
+// --------------------------------------------------------------------------- avisos de TicketStar (Entrega 6)
+// TicketStar nos avisa por webhook cuando se confirma una compra, vence una reserva o se
+// devuelve un pago. Verificamos la firma (HMAC-SHA256 con el secreto que nos dio TicketStar)
+// y la hora, para saber que el aviso es de TicketStar y que no es uno viejo reenviado. Si
+// el mismo aviso llega dos veces (por un reintento), no lo procesamos de nuevo.
+const crypto = require("node:crypto");
+const SECRETO_WEBHOOK = process.env.TICKETSTAR_SECRETO_WEBHOOK || "whts_club_8d1e6a35";
+const avisos = [];          // los últimos avisos (en un sistema de verdad irían a la base)
+const vistos = new Set();
+
+function leerCuerpo(req) {
+  return new Promise((resolve, reject) => {
+    const partes = [];
+    req.on("data", (parte) => partes.push(parte));
+    req.on("end", () => resolve(Buffer.concat(partes)));
+    req.on("error", reject);
+  });
+}
+
+function firmaValida(encabezado, cuerpo) {
+  const partes = Object.fromEntries(String(encabezado || "").split(",").map((p) => p.split("=", 2)));
+  const t = Number(partes.t);
+  if (!t || Math.abs(Date.now() / 1000 - t) > 300) return false;
+  const esperada = crypto.createHmac("sha256", SECRETO_WEBHOOK).update(`${t}.`).update(cuerpo).digest("hex");
+  const recibida = String(partes.v1 || "");
+  return recibida.length === esperada.length && crypto.timingSafeEqual(Buffer.from(recibida), Buffer.from(esperada));
+}
+
+async function recibirAviso(req, res) {
+  const cuerpo = await leerCuerpo(req);
+  if (!firmaValida(req.headers["x-ticketstar-firma"], cuerpo)) {
+    res.writeHead(401, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ detail: "La firma del aviso no es válida" }));
+    return;
+  }
+  const aviso = JSON.parse(cuerpo.toString("utf-8"));
+  if (!vistos.has(aviso.id)) {
+    vistos.add(aviso.id);
+    avisos.unshift({ ...aviso, recibido: new Date().toISOString() });
+    avisos.length = Math.min(avisos.length, 200);
+    console.log(`Aviso de TicketStar: ${aviso.tipo}`);
+  }
+  res.writeHead(200, { "Content-Type": "application/json" });
+  res.end(JSON.stringify({ recibido: true }));
+}
+
+function describirAviso(aviso) {
+  const d = aviso.datos || {};
+  const lista = (d.butacas || []).map(escapar).join(", ");
+  if (aviso.tipo === "orden.confirmada") return `Compra ${escapar(d.codigo)} confirmada: ${escapar(d.evento)} (${lista})`;
+  if (aviso.tipo === "reserva.vencida") return `Venció sin pagarse la reserva de ${escapar(d.usuario_externo)} (${lista})`;
+  if (aviso.tipo === "pago.reembolsado") {
+    return `Se devolvió un pago de $${Number(d.monto).toLocaleString("es-AR")}: ${escapar(d.motivo)}`;
+  }
+  return escapar(aviso.tipo);
+}
+
+function paginaAvisos() {
+  const filas = avisos.map((a) => `
+    <tr class="aviso-recibido" data-tipo="${escapar(a.tipo)}">
+      <td>${new Date(a.recibido).toLocaleTimeString("es-AR", { hour12: false })}</td>
+      <td>${escapar(a.tipo)}</td><td>${describirAviso(a)}</td></tr>`).join("");
+  return pagina("Avisos de TicketStar", `<h2>Avisos de TicketStar</h2>
+    <p>Lo que nos avisó TicketStar por webhook, con la firma verificada. Es para el personal del club.</p>
+    ${filas ? `<table id="avisos">${filas}</table>` : "<p>Todavía no llegó ningún aviso.</p>"}`);
+}
+
 function crearServidor(manejador) {
   if (process.env.TLS_CERT) {
     const opciones = { cert: fs.readFileSync(process.env.TLS_CERT), key: fs.readFileSync(process.env.TLS_KEY) };
@@ -287,11 +398,18 @@ const servidor = crearServidor(async (req, res) => {
     } else if (req.method === "GET" && partes[0] === "reserva" && partes.length === 2) {
       responder(res, 200, await paginaReserva(partes[1], url.searchParams.get("error")));
     } else if (req.method === "POST" && partes[0] === "reserva" && partes[2] === "pagar") {
-      redirigir(res, await pagar(partes[1]));
+      redirigir(res, await pagar(partes[1], await leerFormulario(req)));
     } else if (req.method === "POST" && partes[0] === "reserva" && partes[2] === "cancelar") {
       redirigir(res, await cancelar(partes[1]));
     } else if (req.method === "GET" && url.pathname === "/mis-entradas") {
       responder(res, 200, await paginaMisEntradas(url.searchParams.get("compra")));
+    } else if (req.method === "POST" && url.pathname === "/webhooks/ticketstar") {
+      await recibirAviso(req, res);
+    } else if (req.method === "GET" && url.pathname === "/avisos") {
+      responder(res, 200, paginaAvisos());
+    } else if (req.method === "GET" && url.pathname === "/avisos.json") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(avisos));
     } else if (req.method === "GET" && url.pathname === "/salud") {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ sitio: "club-atletico", estado: "ok" }));

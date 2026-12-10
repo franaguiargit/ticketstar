@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: TicketStar - rutas internas entre servicios
-  version: 1.1.0
+  version: 1.2.0
   description: |
     Las rutas que nuestros servicios se llaman entre ellos por la red interna, sin pasar
     por el gateway. El gateway no las publica: desde afuera dan 404.
@@ -16,6 +16,9 @@ info:
 
     Desde la 1.1.0 (Entrega 5) todo va por HTTPS: cada servicio tiene un certificado de
     nuestra CA para `<servicio>.service.consul`, y quien llama lo verifica con ese nombre.
+
+    En la 1.2.0 (Entrega 6) se suman los servicios de pagos y de facturación, y las rutas
+    con las que órdenes y pagos se consultan para cerrar una compra.
 servers:
   - url: https://{direccion}:{puerto}
     description: La dirección de una instancia, tal como la devuelve Consul
@@ -198,6 +201,11 @@ paths:
                         reservadas: {type: integer}
                         libres: {type: integer}
                         recaudado: {type: integer}
+                        fila:
+                          description: Desde la 1.2.0. null si la función no tiene fila de espera
+                          oneOf:
+                            - type: "null"
+                            - $ref: "#/components/schemas/ResumenFila"
                   ordenes:
                     type: array
                     items: {type: object}
@@ -208,10 +216,219 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
+  /interno/funciones/{funcion_id}/fila:
+    post:
+      operationId: cambiarFila
+      x-servicio: ordenes
+      summary: Prende o apaga la fila de espera de una función (lo pide el panel del cliente)
+      description: |
+        Entrega 6. Al apagarla, los que estaban esperando pasan directo (se borran los turnos).
+      parameters:
+        - {name: funcion_id, in: path, required: true, schema: {type: integer}}
+        - {name: X-Cliente, in: header, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [activa]
+              properties:
+                activa: {type: boolean}
+                tanda:
+                  type: integer
+                  minimum: 0
+                  maximum: 500
+                  default: 0
+                  description: Cuántos entran por tanda. 0 es lo de siempre (20)
+      responses:
+        "200":
+          description: Cómo quedó
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [funcion_id, fila]
+                properties:
+                  funcion_id: {type: integer}
+                  fila:
+                    oneOf:
+                      - type: "null"
+                      - $ref: "#/components/schemas/ResumenFila"
+        "404":
+          description: La función no existe o es de otro cliente
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: El pedido está mal armado
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /interno/reservas/{reserva_id}:
+    get:
+      operationId: verReservaInterna
+      x-servicio: ordenes
+      summary: Una reserva, para cobrarla (lo pregunta pagos)
+      description: Lo mismo que GET /v1/reservas/{id} para el sistema del cliente.
+      parameters:
+        - {name: reserva_id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Cliente, in: header, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: La reserva (el esquema Reserva de api-clientes.v1.yaml)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, sesion_id, estado, total, vence, vencida, butacas, evento]
+                properties:
+                  id: {type: string, format: uuid}
+                  sesion_id: {type: string, format: uuid}
+                  estado: {type: string, enum: [activa, confirmada, cancelada]}
+                  total: {type: integer}
+                  vence: {type: string, format: date-time}
+                  vencida: {type: boolean}
+                  butacas: {type: array, items: {type: string}}
+                  evento: {type: string}
+        "404":
+          description: No existe (o es de otro cliente)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: El id no tiene el formato
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /interno/reservas/{reserva_id}/pagada:
+    post:
+      operationId: reservaPagada
+      x-servicio: ordenes
+      summary: La pasarela aprobó el pago de la reserva, confirmar la compra (lo llama pagos)
+      description: |
+        Es el segundo paso de la saga del pago. Si la reserva ya está confirmada con el mismo
+        pago devuelve la misma orden. Si no se puede confirmar (la reserva se canceló, o venció
+        y otra persona tomó las butacas, o ya se pagó con otro pago) contesta 409 y pagos
+        devuelve la plata.
+      parameters:
+        - {name: reserva_id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Cliente, in: header, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pago_id]
+              properties:
+                pago_id: {type: string, format: uuid}
+      responses:
+        "200":
+          description: La orden confirmada (el esquema Orden de api-clientes.v1.yaml)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, codigo]
+                properties:
+                  id: {type: string, format: uuid}
+                  codigo: {type: string}
+        "404":
+          description: No existe (o es de otro cliente)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Ya no se puede confirmar
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: El pedido está mal armado
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /interno/pagos:
+    get:
+      operationId: verPagosDeReserva
+      x-servicio: pagos
+      summary: Los pagos de una reserva (lo pregunta órdenes cuando el cliente usa /confirmar)
+      parameters:
+        - {name: reserva_id, in: query, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Cliente, in: header, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: Los pagos, del más viejo al más nuevo (el esquema Pago de api-clientes.v1.yaml)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [id, estado]
+                  properties:
+                    id: {type: string, format: uuid}
+                    estado: {type: string, enum: [pendiente, rechazado, aprobado, confirmado, reembolsado]}
+        "422":
+          description: El pedido está mal armado
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /interno/facturacion/{cliente}:
+    get:
+      operationId: verFacturacion
+      x-servicio: facturacion
+      summary: Lo que vendió un cliente en un mes y lo que le facturamos (lo muestra el panel)
+      description: |
+        Entrega 6. Facturación suma cada orden confirmada que le llega por RabbitMQ (cola
+        "facturacion") con la tarifa por entrada que tenía el cliente en ese momento.
+      parameters:
+        - {name: cliente, in: path, required: true, schema: {type: string}}
+        - name: mes
+          in: query
+          required: false
+          description: AAAA-MM. Si no viene, el mes actual.
+          schema: {type: string, default: ""}
+      responses:
+        "200":
+          description: El resumen del mes
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cliente, mes, por_entrada, ordenes, entradas, vendido, a_cobrar]
+                properties:
+                  cliente: {type: string}
+                  mes: {type: string, pattern: "^\\d{4}-\\d{2}$"}
+                  por_entrada: {type: integer, description: Lo que le cobramos por entrada (en pesos)}
+                  ordenes: {type: integer}
+                  entradas: {type: integer}
+                  vendido: {type: integer, description: Lo que vendió el cliente (cobrado por él)}
+                  a_cobrar: {type: integer, description: Lo que le facturamos nosotros}
+        "422":
+          description: El mes está mal escrito
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
   /salud:
     get:
       operationId: verSalud
-      x-servicio: [eventos, ordenes, acceso]
+      x-servicio: [eventos, ordenes, acceso, pagos, facturacion]
       summary: Si la instancia está viva (la consulta Consul)
       description: |
         Contesta 200 mientras el proceso esté vivo, aunque la base no ande (eso lo dice
@@ -226,6 +443,14 @@ paths:
 
 components:
   schemas:
+    ResumenFila:
+      type: object
+      required: [tanda, cada_segundos, esperando, adentro]
+      properties:
+        tanda: {type: integer}
+        cada_segundos: {type: integer}
+        esperando: {type: integer}
+        adentro: {type: integer}
     Error:
       type: object
       required: [detail]
@@ -281,7 +506,7 @@ components:
       properties:
         servicio:
           type: string
-          enum: [eventos, ordenes, acceso]
+          enum: [eventos, ordenes, acceso, pagos, facturacion]
         estado:
           type: string
           enum: [ok]
@@ -293,5 +518,9 @@ components:
           description: Qué instancia contestó (sirve para ver cómo se reparten los pedidos)
         cola:
           type: string
-          description: Solo en órdenes, cómo está la conexión con RabbitMQ
+          description: En órdenes, pagos y facturación, cómo está la conexión con RabbitMQ
           enum: [conectando, ok, sin nadie escuchando, sin conexion]
+        pasarela:
+          type: string
+          description: Solo en pagos, cómo está el circuit breaker de la pasarela
+          enum: [cerrado, abierto, medio abierto]

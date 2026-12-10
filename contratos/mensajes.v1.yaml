@@ -1,7 +1,7 @@
 asyncapi: 3.0.0
 info:
   title: TicketStar - avisos entre servicios (RabbitMQ)
-  version: 1.1.0
+  version: 1.2.0
   description: |
     Los avisos que nuestros servicios se mandan por RabbitMQ (el canal asíncrono de la
     Entrega 3). Es el contrato entre el que publica y el que escucha: ninguno de los dos
@@ -15,13 +15,20 @@ info:
     vez (por ejemplo si el que escucha se cae antes de confirmarlo). Cada aviso lleva un
     `message_id` único en las propiedades de AMQP, y el que escucha lo tiene que usar
     para no procesarlo dos veces.
+
+    **1.2.0 (Entrega 6).** Se agregan dos avisos, `reserva.vencida` (órdenes) y
+    `pago.reembolsado` (pagos), y dos que escuchan: facturación (cola "facturacion") y
+    los avisos a los sistemas de los clientes (cola "avisos-clientes" de notificaciones,
+    que los reenvía por webhook, ver `webhooks` en api-clientes.v1.yaml). Antes de
+    publicar un tipo nuevo tiene que haber una cola atada a esa clave: el publicador pide
+    `mandatory` y si RabbitMQ no lo puede rutear, lo reintenta.
 defaultContentType: application/json
 
 servers:
   desarrollo:
-    host: rabbitmq:5672
-    protocol: amqp
-    description: El RabbitMQ del docker compose (red interna)
+    host: rabbitmq:5671
+    protocol: amqps
+    description: El RabbitMQ del docker compose (red interna). Desde la Entrega 5 solo por TLS.
 
 channels:
   ordenConfirmada:
@@ -30,6 +37,41 @@ channels:
     messages:
       ordenConfirmada:
         $ref: "#/components/messages/OrdenConfirmada"
+    bindings:
+      amqp:
+        is: routingKey
+        exchange:
+          name: ticketstar
+          type: topic
+          durable: true
+          autoDelete: false
+          vhost: /
+  reservaVencida:
+    address: reserva.vencida
+    description: |
+      Se publica cuando una reserva venció sin pagarse y se soltaron sus butacas
+      (Entrega 6). Sale un rato después de vencer (SEGUNDOS_GRACIA), por si el pago
+      estaba llegando.
+    messages:
+      reservaVencida:
+        $ref: "#/components/messages/ReservaVencida"
+    bindings:
+      amqp:
+        is: routingKey
+        exchange:
+          name: ticketstar
+          type: topic
+          durable: true
+          autoDelete: false
+          vhost: /
+  pagoReembolsado:
+    address: pago.reembolsado
+    description: |
+      Se publica cuando pagos devolvió un pago que ya estaba cobrado y no se pudo usar
+      (la reserva venció, se canceló, o ya estaba pagada con otro pago). Entrega 6.
+    messages:
+      pagoReembolsado:
+        $ref: "#/components/messages/PagoReembolsado"
     bindings:
       amqp:
         is: routingKey
@@ -67,6 +109,82 @@ operations:
     bindings:
       amqp:
         ack: true
+  facturarOrdenConfirmada:
+    action: receive
+    x-servicio: facturacion
+    summary: Facturación suma la venta a lo que le cobramos al cliente
+    description: |
+      Escucha la cola durable "facturacion". La orden_id es la clave de la tabla de
+      ventas, así que un aviso repetido se cuenta una sola vez. No es parte de la compra:
+      si facturación está caído los avisos esperan en la cola.
+    channel:
+      $ref: "#/channels/ordenConfirmada"
+    messages:
+      - $ref: "#/channels/ordenConfirmada/messages/ordenConfirmada"
+    bindings:
+      amqp:
+        ack: true
+  publicarReservaVencida:
+    action: send
+    x-servicio: ordenes
+    summary: Órdenes avisa que una reserva venció sin pagarse
+    description: |
+      Un hilo de cada instancia busca las reservas vencidas (FOR UPDATE SKIP LOCKED),
+      suelta las butacas y guarda el aviso en ordenes.mensajes en la misma transacción.
+    channel:
+      $ref: "#/channels/reservaVencida"
+    messages:
+      - $ref: "#/channels/reservaVencida/messages/reservaVencida"
+  publicarPagoReembolsado:
+    action: send
+    x-servicio: pagos
+    summary: Pagos avisa que devolvió un pago
+    description: |
+      El aviso se guarda en pagos.mensajes en la misma transacción que marca el pago como
+      reembolsado, y lo publica el mismo publicador que usa órdenes (comun/mensajes.py).
+    channel:
+      $ref: "#/channels/pagoReembolsado"
+    messages:
+      - $ref: "#/channels/pagoReembolsado/messages/pagoReembolsado"
+  avisarOrdenConfirmada:
+    action: receive
+    x-servicio: notificaciones
+    x-cola: avisos-clientes
+    summary: Se le avisa al sistema del cliente que se confirmó una compra
+    description: |
+      La cola "avisos-clientes" recibe los tres avisos. Cada uno se guarda en la base
+      (el message_id es UNIQUE) y un hilo lo entrega por webhook firmado, con reintentos.
+    channel:
+      $ref: "#/channels/ordenConfirmada"
+    messages:
+      - $ref: "#/channels/ordenConfirmada/messages/ordenConfirmada"
+    bindings:
+      amqp:
+        ack: true
+  avisarReservaVencida:
+    action: receive
+    x-servicio: notificaciones
+    x-cola: avisos-clientes
+    summary: Se le avisa al sistema del cliente que venció una reserva
+    channel:
+      $ref: "#/channels/reservaVencida"
+    messages:
+      - $ref: "#/channels/reservaVencida/messages/reservaVencida"
+    bindings:
+      amqp:
+        ack: true
+  avisarPagoReembolsado:
+    action: receive
+    x-servicio: notificaciones
+    x-cola: avisos-clientes
+    summary: Se le avisa al sistema del cliente que se devolvió un pago
+    channel:
+      $ref: "#/channels/pagoReembolsado"
+    messages:
+      - $ref: "#/channels/pagoReembolsado/messages/pagoReembolsado"
+    bindings:
+      amqp:
+        ack: true
 
 components:
   messages:
@@ -97,6 +215,38 @@ components:
               - id: 9a0b4c2d-1e6f-4a7b-8c3d-5e2f1a0b9c02
                 butaca: Platea-A-2
                 codigo: TS1.eyJlIjoiOWEwYiJ9.ZmlybWE
+
+    ReservaVencida:
+      name: reserva.vencida
+      title: Reserva vencida
+      contentType: application/json
+      payload:
+        $ref: "#/components/schemas/ReservaVencida"
+      examples:
+        - name: no-pago-a-tiempo
+          payload:
+            reserva_id: 9b1d2c3e-5f60-4a71-8b92-0c1d2e3f4a5b
+            sesion_id: 1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
+            cliente: teatro-avenida
+            usuario_externo: socio-1024
+            funcion_id: 6
+            butacas: [Platea-A-1, Platea-A-2]
+            total: 18000
+            vence: "2026-12-10T21:40:00+00:00"
+    PagoReembolsado:
+      name: pago.reembolsado
+      title: Pago reembolsado
+      contentType: application/json
+      payload:
+        $ref: "#/components/schemas/PagoReembolsado"
+      examples:
+        - name: pago-que-llego-tarde
+          payload:
+            pago_id: 4c5d6e7f-8091-4a2b-9c3d-4e5f60718293
+            reserva_id: 9b1d2c3e-5f60-4a71-8b92-0c1d2e3f4a5b
+            cliente: teatro-avenida
+            monto: 18000
+            motivo: La reserva venció y otra persona tomó las butacas
 
   schemas:
     OrdenConfirmada:
@@ -152,3 +302,48 @@ components:
                 type: string
               codigo:
                 type: string
+    ReservaVencida:
+      type: object
+      required: [reserva_id, sesion_id, cliente, usuario_externo, funcion_id, butacas, total, vence]
+      properties:
+        reserva_id:
+          type: string
+          format: uuid
+        sesion_id:
+          type: string
+          format: uuid
+        cliente:
+          type: string
+        usuario_externo:
+          type: string
+        funcion_id:
+          type: integer
+        butacas:
+          type: array
+          minItems: 1
+          items:
+            type: string
+        total:
+          type: integer
+          minimum: 0
+        vence:
+          type: string
+          format: date-time
+    PagoReembolsado:
+      type: object
+      required: [pago_id, reserva_id, cliente, monto, motivo]
+      properties:
+        pago_id:
+          type: string
+          format: uuid
+        reserva_id:
+          type: string
+          format: uuid
+        cliente:
+          type: string
+        monto:
+          type: integer
+          minimum: 0
+        motivo:
+          type: string
+          description: Por qué no se pudo usar el pago, para mostrárselo al usuario

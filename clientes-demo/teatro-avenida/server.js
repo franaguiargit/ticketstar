@@ -81,7 +81,7 @@ function pagina(titulo, contenido) {
 </style>
 </head>
 <body>
-<header><h1>Teatro Avenida</h1><p>Hola, ${escapar(USUARIO.nombre)} · <a href="/">Cartelera</a> · <a href="/mis-entradas">Mis entradas</a></p></header>
+<header><h1>Teatro Avenida</h1><p>Hola, ${escapar(USUARIO.nombre)} · <a href="/">Cartelera</a> · <a href="/mis-entradas">Mis entradas</a> · <a href="/avisos">Avisos</a></p></header>
 <main>${contenido}</main>
 <footer>Venta de entradas powered by TicketStar</footer>
 </body>
@@ -154,6 +154,73 @@ function responder(res, estado, html) {
 
 // Desde la Entrega 5 el sitio se sirve por HTTPS (TLS_CERT y TLS_KEY) y, al llamar a
 // TicketStar, Node verifica nuestro certificado (la CA va en NODE_EXTRA_CA_CERTS).
+// --------------------------------------------------------------------------- avisos de TicketStar (Entrega 6)
+// TicketStar nos avisa por webhook cuando se confirma una compra, vence una reserva o se
+// devuelve un pago. Verificamos la firma (HMAC-SHA256 con el secreto que nos dio TicketStar)
+// y la hora, para saber que el aviso es de TicketStar y que no es uno viejo reenviado. Si
+// el mismo aviso llega dos veces (por un reintento), no lo procesamos de nuevo.
+const crypto = require("node:crypto");
+const SECRETO_WEBHOOK = process.env.TICKETSTAR_SECRETO_WEBHOOK || "whts_teatro_2b7f4c9e";
+const avisos = [];          // los últimos avisos (en un sistema de verdad irían a la base)
+const vistos = new Set();
+
+function leerCuerpo(req) {
+  return new Promise((resolve, reject) => {
+    const partes = [];
+    req.on("data", (parte) => partes.push(parte));
+    req.on("end", () => resolve(Buffer.concat(partes)));
+    req.on("error", reject);
+  });
+}
+
+function firmaValida(encabezado, cuerpo) {
+  const partes = Object.fromEntries(String(encabezado || "").split(",").map((p) => p.split("=", 2)));
+  const t = Number(partes.t);
+  if (!t || Math.abs(Date.now() / 1000 - t) > 300) return false;
+  const esperada = crypto.createHmac("sha256", SECRETO_WEBHOOK).update(`${t}.`).update(cuerpo).digest("hex");
+  const recibida = String(partes.v1 || "");
+  return recibida.length === esperada.length && crypto.timingSafeEqual(Buffer.from(recibida), Buffer.from(esperada));
+}
+
+async function recibirAviso(req, res) {
+  const cuerpo = await leerCuerpo(req);
+  if (!firmaValida(req.headers["x-ticketstar-firma"], cuerpo)) {
+    res.writeHead(401, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ detail: "La firma del aviso no es válida" }));
+    return;
+  }
+  const aviso = JSON.parse(cuerpo.toString("utf-8"));
+  if (!vistos.has(aviso.id)) {
+    vistos.add(aviso.id);
+    avisos.unshift({ ...aviso, recibido: new Date().toISOString() });
+    avisos.length = Math.min(avisos.length, 200);
+    console.log(`Aviso de TicketStar: ${aviso.tipo}`);
+  }
+  res.writeHead(200, { "Content-Type": "application/json" });
+  res.end(JSON.stringify({ recibido: true }));
+}
+
+function describirAviso(aviso) {
+  const d = aviso.datos || {};
+  const lista = (d.butacas || []).map(escapar).join(", ");
+  if (aviso.tipo === "orden.confirmada") return `Compra ${escapar(d.codigo)} confirmada: ${escapar(d.evento)} (${lista})`;
+  if (aviso.tipo === "reserva.vencida") return `Venció sin pagarse la reserva de ${escapar(d.usuario_externo)} (${lista})`;
+  if (aviso.tipo === "pago.reembolsado") {
+    return `Se devolvió un pago de $${Number(d.monto).toLocaleString("es-AR")}: ${escapar(d.motivo)}`;
+  }
+  return escapar(aviso.tipo);
+}
+
+function paginaAvisos() {
+  const filas = avisos.map((a) => `
+    <tr class="aviso-recibido" data-tipo="${escapar(a.tipo)}">
+      <td>${new Date(a.recibido).toLocaleTimeString("es-AR", { hour12: false })}</td>
+      <td>${escapar(a.tipo)}</td><td>${describirAviso(a)}</td></tr>`).join("");
+  return pagina("Avisos de TicketStar", `<h2>Avisos de TicketStar</h2>
+    <p>Lo que nos avisó TicketStar por webhook, con la firma verificada. Es para el personal del teatro.</p>
+    ${filas ? `<table id="avisos">${filas}</table>` : "<p>Todavía no llegó ningún aviso.</p>"}`);
+}
+
 function crearServidor(manejador) {
   if (process.env.TLS_CERT) {
     const opciones = { cert: fs.readFileSync(process.env.TLS_CERT), key: fs.readFileSync(process.env.TLS_KEY) };
@@ -179,6 +246,13 @@ const servidor = crearServidor(async (req, res) => {
       res.end();
     } else if (req.method === "GET" && req.url === "/mis-entradas") {
       responder(res, 200, await paginaMisEntradas());
+    } else if (req.method === "POST" && req.url === "/webhooks/ticketstar") {
+      await recibirAviso(req, res);
+    } else if (req.method === "GET" && req.url === "/avisos") {
+      responder(res, 200, paginaAvisos());
+    } else if (req.method === "GET" && req.url === "/avisos.json") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(avisos));
     } else if (req.method === "GET" && req.url === "/salud") {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ sitio: "teatro-avenida", estado: "ok" }));

@@ -14,6 +14,7 @@ Desde la Entrega 5 todo lo que entra y sale va por TLS (comun/tls.py).
 """
 import os
 import socket
+import threading
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -26,7 +27,8 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from comun import consul
-from . import mensajes, reservas
+from comun.salud import EstadoBase
+from . import fila, mensajes, reservas
 from .base import conectar, crear_tablas, esperar_base
 from .cartelera import CarteleraNoDisponible
 from .checkout import NOMBRES, pagina_checkout
@@ -40,11 +42,42 @@ URL_PUBLICA = os.environ.get("URL_PUBLICA", "http://{cliente}.ticketstar.localho
 INSTANCIA = os.environ.get("INSTANCIA") or socket.gethostname()
 
 
+def vencedor(detener):
+    """Cada 5 segundos suelta las reservas vencidas y avisa (reservas.vencer_reservas)."""
+    while not detener.wait(5):
+        try:
+            cuantas = reservas.vencer_reservas()
+            if cuantas:
+                print(f"{cuantas} reserva(s) vencida(s): se soltaron las butacas y se avisó", flush=True)
+        except psycopg.OperationalError:
+            pass
+        except Exception as error:
+            print("error venciendo reservas:", error, flush=True)
+
+
+def portero(detener):
+    """Cada segundo deja entrar una tanda en las funciones con fila a las que les toca (fila.py)."""
+    while not detener.wait(1):
+        try:
+            fila.dejar_entrar()
+        except psycopg.OperationalError:
+            pass
+        except Exception as error:
+            print("error en la fila de espera:", error, flush=True)
+
+
+
+estado_base = EstadoBase()  # lo que contesta /salud sobre la base
+
+
 @asynccontextmanager
 async def lifespan(app):
+    estado_base.arrancar(conectar)
     esperar_base()
     crear_tablas()
     detener = mensajes.arrancar_publicador()
+    threading.Thread(target=vencedor, args=(detener,), daemon=True).start()
+    threading.Thread(target=portero, args=(detener,), daemon=True).start()
     if reservas.SIN_CONTROL:
         print("OJO: RESERVA_SIN_CONTROL=1, la reserva NO está protegida (solo para la demo)", flush=True)
     registro = consul.mantener_registro("ordenes")
@@ -130,13 +163,9 @@ def buscar_sesion(sesion_id, cliente):
 
 
 @app.get("/salud")
-def salud():
-    base = "ok"
-    try:
-        with conectar() as conn:
-            conn.execute("SELECT 1")
-    except psycopg.OperationalError:
-        base = "sin conexion"
+async def salud():
+    # async y sin consultar la base acá: ver comun/salud.py (Entrega 6)
+    base = estado_base.estado
     return {"servicio": "ordenes", "estado": "ok", "base": base, "cola": mensajes.estado["cola"],
             "instancia": INSTANCIA}
 
@@ -186,6 +215,8 @@ def ver_butacas(funcion_id: int, x_cliente: str | None = Header(default=None),
     sesion_permitida(x_credencial)
     funcion = reservas.buscar_funcion(cliente, funcion_id)
     del funcion["cliente"]
+    with conectar() as conn:
+        funcion["fila"] = fila.leer_fila(conn, funcion_id) is not None  # Entrega 6
     return {"funcion": funcion, "butacas": reservas.mapa_de_butacas(funcion_id)}
 
 
@@ -200,7 +231,51 @@ def reservar(datos: NuevaReserva, x_cliente: str | None = Header(default=None),
     if sesion["vence"] < datetime.now(timezone.utc):
         raise HTTPException(409, "La sesión de compra venció. Hay que empezar de nuevo desde el sitio")
     reservas.buscar_funcion(cliente, datos.funcion_id)
+    fila.exigir_turno(datos.funcion_id, datos.sesion_id)
     return reservas.reservar(cliente, datos.sesion_id, datos.funcion_id, sorted(set(datos.butacas)))
+
+
+# --------------------------------------------------------------------------- fila de espera (Entrega 6)
+class PedidoTurno(BaseModel):
+    funcion_id: int
+
+
+def sesion_para_turno(sesion_id, cliente, x_credencial):
+    solo_su_sesion(sesion_permitida(x_credencial), sesion_id)
+    sesion = buscar_sesion(sesion_id, cliente)
+    if sesion is None:
+        raise HTTPException(404, "No existe esa sesión")
+    if sesion["vence"] < datetime.now(timezone.utc):
+        raise HTTPException(409, "La sesión de compra venció. Hay que empezar de nuevo desde el sitio")
+
+
+@app.post("/v1/sesiones/{sesion_id}/turno")
+def sacar_turno(sesion_id: uuid.UUID, datos: PedidoTurno, x_cliente: str | None = Header(default=None),
+                x_credencial: str | None = Header(default=None)):
+    cliente = cliente_del_pedido(x_cliente)
+    sesion_para_turno(sesion_id, cliente, x_credencial)
+    reservas.buscar_funcion(cliente, datos.funcion_id)
+    return fila.sacar_turno(datos.funcion_id, sesion_id)
+
+
+@app.get("/v1/sesiones/{sesion_id}/turno")
+def ver_turno(sesion_id: uuid.UUID, funcion_id: int, x_cliente: str | None = Header(default=None),
+              x_credencial: str | None = Header(default=None)):
+    cliente = cliente_del_pedido(x_cliente)
+    sesion_para_turno(sesion_id, cliente, x_credencial)
+    reservas.buscar_funcion(cliente, funcion_id)
+    return fila.ver_turno(funcion_id, sesion_id)
+
+
+class CambioFila(BaseModel):
+    activa: bool
+    tanda: int = Field(default=0, ge=0, le=500, description="Cuántos entran por tanda. 0: lo de siempre")
+
+
+@app.post("/interno/funciones/{funcion_id}/fila")
+def cambiar_fila(funcion_id: int, datos: CambioFila, x_cliente: str = Header()):
+    reservas.buscar_funcion(x_cliente, funcion_id)
+    return {"funcion_id": funcion_id, "fila": fila.cambiar(x_cliente, funcion_id, datos.activa, datos.tanda)}
 
 
 def reserva_permitida(cliente, reserva_id, x_credencial):
@@ -228,9 +303,21 @@ def cancelar_reserva(reserva_id: uuid.UUID, x_cliente: str | None = Header(defau
 @app.post("/v1/reservas/{reserva_id}/confirmar")
 def confirmar_reserva(reserva_id: uuid.UUID, x_cliente: str | None = Header(default=None),
                       x_credencial: str | None = Header(default=None)):
+    """Desde la Entrega 6 la compra se confirma sola cuando se aprueba el pago (servicio de
+    pagos). Esta ruta queda para los clientes que ya la usaban: si la reserva tiene un pago
+    aprobado la confirma con ese pago, y si no contesta 402."""
     cliente = cliente_del_pedido(x_cliente)
     reserva_permitida(cliente, reserva_id, x_credencial)
-    return reservas.confirmar(cliente, NOMBRES.get(cliente, cliente), reserva_id)
+    try:
+        respuesta = consul.llamar("pagos", "GET", "/interno/pagos", params={"reserva_id": str(reserva_id)},
+                                  headers={"X-Cliente": cliente}, reintentar_en=(503,))
+        respuesta.raise_for_status()
+    except (consul.ServicioNoDisponible, httpx.HTTPError):
+        raise HTTPException(503, "Los pagos no están disponibles en este momento")
+    pagados = [p for p in respuesta.json() if p["estado"] in ("aprobado", "confirmado")]
+    if not pagados:
+        raise HTTPException(402, "Falta el pago: primero hay que pagar la reserva (POST /v1/pagos)")
+    return reservas.confirmar(cliente, NOMBRES.get(cliente, cliente), reserva_id, pagados[0]["id"])
 
 
 # --------------------------------------------------------------------------- órdenes
@@ -250,6 +337,23 @@ def ver_orden(orden_id: uuid.UUID, x_cliente: str | None = Header(default=None),
 
 # --------------------------------------------------------------------------- rutas internas
 # No las publica el gateway: las usan otros servicios por la red interna (interno.v1.yaml).
+@app.get("/interno/reservas/{reserva_id}")
+def ver_reserva_interna(reserva_id: uuid.UUID, x_cliente: str = Header()):
+    """Lo pregunta pagos antes de cobrar: el total, la sesión y si la reserva sigue activa."""
+    return reservas.buscar_reserva(x_cliente, reserva_id)
+
+
+class Pagada(BaseModel):
+    pago_id: uuid.UUID
+
+
+@app.post("/interno/reservas/{reserva_id}/pagada")
+def reserva_pagada(reserva_id: uuid.UUID, datos: Pagada, x_cliente: str = Header()):
+    """Lo llama pagos cuando la pasarela aprobó el pago: confirma la compra. Si contesta
+    409 (la reserva venció y otro tomó las butacas, o se canceló), pagos devuelve la plata."""
+    return reservas.confirmar(x_cliente, NOMBRES.get(x_cliente, x_cliente), reserva_id, datos.pago_id)
+
+
 @app.get("/interno/entradas/{entrada_id}")
 def ver_estado_entrada(entrada_id: uuid.UUID, x_cliente: str = Header()):
     """Lo pregunta la puerta (acceso): si la entrada sigue valiendo o se anuló."""

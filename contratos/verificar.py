@@ -172,7 +172,7 @@ def revisar_servicio(nombre, contratos):
         diferencias = []
 
         p_contrato, p_codigo = parametros(doc, esperada), parametros(implementado, hecha)
-        if clave[1].startswith(("/v1/", "/checkout/")):
+        if clave[1].startswith(("/v1/", "/checkout/", "/webhooks/")):
             # X-Cliente y X-Credencial los pone el gateway: no son parte de la API pública
             # (la credencial pública es Authorization, que está en securitySchemes)
             p_codigo.pop(("header", "x-cliente"), None)
@@ -312,6 +312,55 @@ def revisar_mensajes(mensajes):
     except Exception as error:  # cualquier error acá es que no entiende el aviso
         mal(f"notificaciones no puede armar el mail con el ejemplo del contrato: {error!r}")
 
+    # Entrega 6: los avisos nuevos (reserva.vencida, pago.reembolsado) y los que escuchan
+    def cumple(nombre, quien, aviso):
+        esquema = mensajes["components"]["schemas"][nombre]
+        errores = list(Draft202012Validator(esquema, format_checker=Draft202012Validator.FORMAT_CHECKER)
+                       .iter_errors(aviso))
+        sobran = set(aviso) - set(esquema["properties"])
+        if errores:
+            mal(f"el aviso {nombre} que arma {quien} no cumple el contrato: {errores[0].message}")
+        elif sobran:
+            mal(f"el aviso {nombre} que arma {quien} tiene campos que no están en el contrato: {sorted(sobran)}")
+        else:
+            ok(f"el aviso {nombre} que arma {quien} cumple el esquema del contrato")
+
+    direcciones = {nombre: canal["address"] for nombre, canal in mensajes["channels"].items()}
+    if reservas.AVISO_RESERVA_VENCIDA == direcciones["reservaVencida"]:
+        ok(f"órdenes publica las reservas vencidas con la clave {reservas.AVISO_RESERVA_VENCIDA}")
+    else:
+        mal(f"órdenes publica {reservas.AVISO_RESERVA_VENCIDA} y el contrato dice {direcciones['reservaVencida']}")
+    cumple("ReservaVencida", "órdenes", reservas.aviso_reserva_vencida({
+        "id": "9b1d2c3e-5f60-4a71-8b92-0c1d2e3f4a5b", "sesion_id": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+        "cliente": "teatro-avenida", "usuario_externo": "socio-1024", "funcion_id": 6,
+        "butacas": ["Platea-A-1"], "total": 9000, "vence": datetime.now(timezone.utc)}))
+
+    pagos = cargar_paquete("pagos", "main")
+    if pagos.AVISO_PAGO_REEMBOLSADO == direcciones["pagoReembolsado"]:
+        ok(f"pagos publica las devoluciones con la clave {pagos.AVISO_PAGO_REEMBOLSADO}")
+    else:
+        mal(f"pagos publica {pagos.AVISO_PAGO_REEMBOLSADO} y el contrato dice {direcciones['pagoReembolsado']}")
+    cumple("PagoReembolsado", "pagos", pagos.aviso_pago_reembolsado(
+        {"id": "4c5d6e7f-8091-4a2b-9c3d-4e5f60718293", "reserva_id": "9b1d2c3e-5f60-4a71-8b92-0c1d2e3f4a5b",
+         "cliente": "teatro-avenida", "monto": 9000}, "La reserva venció"))
+
+    # Los que escuchan: cada operación "receive" del contrato tiene que estar atada en el código
+    facturacion = cargar_paquete("facturacion", "main")
+    avisos = cargar_paquete("notificaciones", "avisos_clientes")
+    atados = {"facturacion": {facturacion.AVISO} if facturacion.EXCHANGE == exchange else set(),
+              "avisos-clientes": set(avisos.TIPOS) if avisos.EXCHANGE == exchange else set()}
+    for nombre, op in mensajes["operations"].items():
+        cola = op.get("x-cola", op["x-servicio"])
+        if op["action"] != "receive" or cola not in atados:
+            continue
+        clave = direcciones[op["channel"]["$ref"].split("/")[-1]]
+        if clave in atados[cola]:
+            ok(f"la cola {cola} ({op['x-servicio']}) escucha {clave} ({nombre})")
+        else:
+            mal(f"el contrato dice que la cola {cola} escucha {clave} ({nombre}) y el código no la ata")
+    if atados["avisos-clientes"] - set(direcciones.values()):
+        mal(f"avisos-clientes escucha claves que no están en el contrato: {sorted(atados['avisos-clientes'] - set(direcciones.values()))}")
+
 
 # --------------------------------------------------------------------------- 5. cambios que rompen
 def comparar_esquemas(doc_v, viejo, doc_n, nuevo, donde, rompe, sentido):
@@ -403,6 +452,8 @@ def main():
     revisar_servicio("eventos", [api, interno])
     revisar_servicio("ordenes", [api, interno])
     revisar_servicio("acceso", [api, interno])
+    revisar_servicio("pagos", [api, interno])
+    revisar_servicio("facturacion", [api, interno])
     revisar_gateway(api, interno)
     revisar_mensajes(mensajes)
     if opciones.comparar:

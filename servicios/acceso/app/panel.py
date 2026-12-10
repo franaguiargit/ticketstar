@@ -25,6 +25,7 @@ textarea { height: 70px; font-family: monospace; font-size: 12px; }
 .boton { display: inline-block; margin-top: 12px; padding: 9px 16px; background: #1f3864; color: #fff;
          border: 0; border-radius: 4px; font-size: 14px; cursor: pointer; width: auto; }
 .chico { padding: 4px 10px; margin: 0; font-size: 12px; }
+.secundario { background: #6b6b6b; }
 .error { background: #fdecea; border: 1px solid #f1b0a8; padding: 10px 12px; }
 .ok { background: #e7f5e9; border: 1px solid #9fd4a6; padding: 10px 12px; }
 .resultado { margin-top: 18px; padding: 18px; border-radius: 8px; font-size: 18px; }
@@ -136,27 +137,52 @@ def _pesos(n):
     return "$" + f"{int(n):,}".replace(",", ".")
 
 
+def _fila(funcion):
+    """Entrega 6: la fila de espera de una función, con el botón para prenderla o apagarla."""
+    fila = funcion.get("fila")
+    accion = f'/panel/funciones/{funcion["funcion_id"]}/fila'
+    if fila is None:
+        return (f'<form method="post" action="{accion}" class="fila" style="margin:0">apagada '
+                f'<input type="hidden" name="accion" value="prender">'
+                f'<input name="tanda" type="number" min="1" max="500" value="20" style="width:4em" '
+                f'title="Cuántas personas entran por tanda"> por tanda '
+                f'<button class="boton chico">Prender</button></form>')
+    return (f'<form method="post" action="{accion}" class="fila" style="margin:0">'
+            f'<span class="estado-fila">{fila["esperando"]} esperando, {fila["adentro"]} adentro '
+            f'(entran {fila["tanda"]} cada {fila["cada_segundos"]} s)</span> '
+            f'<input type="hidden" name="accion" value="apagar">'
+            f'<button class="boton chico secundario">Apagar</button></form>')
+
+
 def ventas(usuario, cliente_nombre, datos, ingresos, facturacion=None, error=None):
     if error:
         return pagina("Ventas", f'<h1>Ventas</h1><p class="error">{escape(error)}</p>', usuario, cliente_nombre)
     filas = "".join(
         f"<tr><td>{escape(f['evento'])}</td><td>{escape(f['fecha'][:16].replace('T', ' '))}</td>"
         f"<td>{f['vendidas']}</td><td>{f['reservadas']}</td><td>{f['libres']}</td>"
-        f"<td>{ingresos.get(f['funcion_id'], 0)}</td><td>{_pesos(f['recaudado'])}</td></tr>"
+        f"<td>{ingresos.get(f['funcion_id'], 0)}</td><td>{_pesos(f['recaudado'])}</td>"
+        f"<td>{_fila(f)}</td></tr>"
         for f in datos["funciones"])
     ultimas = "".join(
         f"<tr><td>{escape(o['codigo'])}</td><td>{escape(o['usuario_externo'])}</td><td>{escape(o['evento'])}</td>"
         f"<td>{escape(', '.join(o['butacas']))}</td><td>{_pesos(o['total'])}</td></tr>"
         for o in datos["ordenes"])
-    fact = ""
+    # Lo calcula el servicio de facturación (Entrega 6). Si está caído no se pierde nada:
+    # las ventas se suman cuando vuelve
     if facturacion is not None:
         fact = (f'<h1 style="margin-top:24px">Lo que te facturamos este mes</h1>'
-                f'<p id="facturacion">{facturacion["entradas"]} entradas vendidas · cargo por servicio '
-                f'{_pesos(facturacion["cargo"])}</p>')
+                f'<p id="facturacion">Entradas vendidas: {facturacion["entradas"]} · Compras: '
+                f'{facturacion["ordenes"]} ({_pesos(facturacion["vendido"])}) · Cargo por servicio: '
+                f'{_pesos(facturacion["por_entrada"])} por entrada · '
+                f'<b>Total a facturar: {_pesos(facturacion["a_cobrar"])}</b></p>')
+    else:
+        fact = ('<h1 style="margin-top:24px">Lo que te facturamos este mes</h1>'
+                '<p id="facturacion">La facturación no está disponible en este momento. Las ventas no se '
+                'pierden: se suman apenas vuelva.</p>')
     return pagina("Ventas", f"""
     <h1>Ventas por función</h1>
     <table id="ventas"><tr><th>Evento</th><th>Fecha</th><th>Vendidas</th><th>Reservadas</th><th>Libres</th>
-    <th>Ingresaron</th><th>Recaudado</th></tr>{filas}</table>
+    <th>Ingresaron</th><th>Recaudado</th><th>Fila de espera</th></tr>{filas}</table>
     <h1 style="margin-top:24px">Últimas compras</h1>
     <table id="ultimas"><tr><th>Compra</th><th>Usuario</th><th>Evento</th><th>Butacas</th><th>Total</th></tr>
     {ultimas}</table>{fact}""", usuario, cliente_nombre)

@@ -1,0 +1,36 @@
+# Pasarela de pagos de prueba (simulada).
+#
+# No es parte de TicketStar: hace de la empresa de pagos donde cada cliente tiene
+# su cuenta. Corre aparte, como los sitios de los clientes, y llega al gateway por
+# la red "ticketstar-publica" para mandar los avisos de pago. Antes hay que
+# levantar TicketStar, que es el que crea esa red.
+#
+#   docker compose up -d --build     y la página de pago queda en https://localhost:3003
+
+name: pasarela
+
+services:
+  pasarela:
+    build: .
+    ports:
+      - "3003:3003"
+    environment:
+      # A dónde manda al navegador de la persona para pagar
+      URL_PUBLICA: https://localhost:3003
+      DATOS: /datos/pasarela.db
+      CERTS: /certs
+    volumes:
+      - ../seguridad/certs/pasarela:/certs:ro
+      - datos-pasarela:/datos
+    networks:
+      ticketstar-publica:
+        aliases:
+          - pasarela
+    restart: unless-stopped
+
+volumes:
+  datos-pasarela:
+
+networks:
+  ticketstar-publica:
+    external: true

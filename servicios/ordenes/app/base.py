@@ -77,6 +77,34 @@ CREATE TABLE IF NOT EXISTS ordenes.ordenes (
     creada          TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Entrega 6: con qué pago (del servicio de pagos) se confirmó cada orden
+ALTER TABLE ordenes.ordenes ADD COLUMN IF NOT EXISTS pago_id UUID;
+
+-- Entrega 6: las funciones que tienen la fila de espera prendida
+CREATE TABLE IF NOT EXISTS ordenes.filas (
+    funcion_id   INT PRIMARY KEY REFERENCES ordenes.funciones (id),
+    cliente      TEXT NOT NULL,
+    tanda        INT NOT NULL CHECK (tanda > 0),
+    ultima_tanda TIMESTAMPTZ
+);
+
+-- Un turno por sesión y función. numero da el orden de llegada; entro dice cuándo le tocó.
+CREATE TABLE IF NOT EXISTS ordenes.turnos (
+    funcion_id INT NOT NULL REFERENCES ordenes.funciones (id),
+    sesion_id  UUID NOT NULL REFERENCES ordenes.sesiones (id),
+    numero     BIGSERIAL,
+    pedido     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    entro      TIMESTAMPTZ,
+    PRIMARY KEY (funcion_id, sesion_id)
+);
+CREATE INDEX IF NOT EXISTS turnos_esperando ON ordenes.turnos (funcion_id, numero) WHERE entro IS NULL;
+
+-- Entrega 6: cuándo se soltaron las butacas de una reserva vencida y se avisó (reserva.vencida)
+ALTER TABLE ordenes.reservas ADD COLUMN IF NOT EXISTS vencimiento_avisado TIMESTAMPTZ;
+-- Las que vencieron hace mucho (antes de esta entrega, o con el servicio apagado) no se avisan
+UPDATE ordenes.reservas SET vencimiento_avisado = vence
+ WHERE estado = 'activa' AND vencimiento_avisado IS NULL AND vence < now() - interval '1 hour';
+
 -- Avisos para los otros servicios. Se guardan junto con la orden y después un
 -- hilo aparte los publica en RabbitMQ. "publicado" queda vacío hasta que salen.
 CREATE TABLE IF NOT EXISTS ordenes.mensajes (

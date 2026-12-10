@@ -35,6 +35,8 @@ Si hace falta uno de esos cambios, se hace una v2 (`api-clientes.v2.yaml`, rutas
 
 Una excepción, a propósito: en la Entrega 5 la API empezó a pedir credencial (versión 1.1.0), que según estas reglas rompe. Lo hicimos dentro de la v1 porque todavía no hay clientes reales y los dos sitios de prueba son nuestros. `verificar.py --comparar v4-contratos` lo marca como cambio que rompe, y está bien que lo marque.
 
+En la Entrega 6 (versión 1.2.0) pasó lo mismo con el pago: `confirmar` sin un pago aprobado ahora contesta 402. La 1.0 ya decía que el pago era provisorio ("por ahora simulado"), pero igual es un cambio que rompe y lo hicimos en la v1 por la misma razón. El resto de la 1.2.0 sí es compatible: rutas nuevas (`/v1/pagos`, el turno de la fila), campos nuevos en las respuestas, la sección `webhooks` (los avisos que le mandamos a cada cliente) y, en `mensajes.v1.yaml`, los avisos `reserva.vencida` y `pago.reembolsado`.
+
 Por dentro cada servicio puede cambiar lo que quiera mientras cumpla el contrato. Por ejemplo, en esta entrega eventos dejó de guardar la capacidad de cada función y ahora la calcula con los sectores de la sala: la columna desapareció de la base, pero el campo `capacidad` sigue saliendo igual y nadie se enteró.
 
 ## Cómo se verifica

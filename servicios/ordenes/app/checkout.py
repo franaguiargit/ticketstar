@@ -55,14 +55,23 @@ PASOS = """
 <section id="paso-elegir" hidden>
   <h2 id="evento"></h2>
   <label>Función: <select id="funcion"></select></label>
-  <div id="mapa"></div>
-  <p class="referencias">
-    <span class="butaca libre">&nbsp;</span> libre
-    <span class="butaca elegida">&nbsp;</span> la que elegiste
-    <span class="butaca vendida">&nbsp;</span> ocupada
-  </p>
-  <p id="resumen"></p>
-  <button id="reservar" class="boton" disabled>Reservar</button>
+  <div id="sala-de-espera" class="nota" hidden>
+    <h3>Sala de espera</h3>
+    <p>Hay mucha gente queriendo entradas para esta función, así que vamos entrando de a poco.
+    No cierres esta página: cuando sea tu turno te mostramos las butacas.</p>
+    <p id="fila-adelante"></p>
+    <p id="fila-espera"></p>
+  </div>
+  <div id="zona-butacas">
+    <div id="mapa"></div>
+    <p class="referencias">
+      <span class="butaca libre">&nbsp;</span> libre
+      <span class="butaca elegida">&nbsp;</span> la que elegiste
+      <span class="butaca vendida">&nbsp;</span> ocupada
+    </p>
+    <p id="resumen"></p>
+    <button id="reservar" class="boton" disabled>Reservar</button>
+  </div>
 </section>
 
 <section id="paso-pagar" hidden>
@@ -73,10 +82,14 @@ PASOS = """
     <tr><th>Total</th><td id="pago-total"></td></tr>
   </table>
   <p>Te las guardamos por <b id="reloj"></b>. Si no pagás en ese tiempo, vuelven a quedar libres.</p>
-  <p class="nota">Por ahora el pago es simulado: al tocar "Pagar" la compra se confirma.
-  La pasarela de pago la conectamos más adelante.</p>
+  <p class="nota">El pago se hace en la pasarela de pagos, con la cuenta del teatro o club. Después volvés acá.</p>
   <button id="pagar" class="boton">Pagar</button>
   <button id="cancelar" class="boton secundario">Elegir otras butacas</button>
+</section>
+
+<section id="paso-esperando" hidden>
+  <h2>Estamos confirmando tu pago</h2>
+  <p id="esperando-texto">La pasarela ya nos avisó o nos va a avisar en unos segundos. No cierres esta página.</p>
 </section>
 
 <section id="paso-listo" hidden>

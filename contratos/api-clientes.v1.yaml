@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: TicketStar - API para clientes
-  version: 1.1.0
+  version: 1.2.0
   description: |
     Es la API que usan los sistemas de nuestros clientes (teatros, clubes, productoras)
     para vender entradas con TicketStar. Todo entra por el gateway.
@@ -27,6 +27,29 @@ info:
     clientes son nuestros sitios de prueba), lo hicimos en la v1 y actualizamos los dos sitios
     a la vez. `verificar.py --comparar v4-contratos` lo marca, como corresponde.
 
+    **Pagos (desde la 1.2.0, Entrega 6).** La compra se confirma cuando se aprueba el pago,
+    que se cobra con la cuenta de la pasarela del propio cliente. En la forma A el checkout
+    pide un pago (`POST /v1/pagos`) y manda a la persona a la pasarela; en la forma B el
+    cliente cobra con su cuenta y nos pasa el id del pago (`pago_pasarela`), que verificamos
+    con la pasarela. `confirmar` sin un pago aprobado ahora contesta 402. En la 1.0 ya
+    decía que el pago era provisorio ("por ahora simulado"), pero igual es un cambio que
+    rompe: lo hicimos en la v1 por lo mismo que la autenticación.
+
+    **Fila de espera (desde la 1.2.0).** El cliente puede prender una fila de espera en
+    las funciones con mucha demanda (desde su panel). En esas funciones, antes de reservar
+    hay que sacar turno (`POST /v1/sesiones/{sesion_id}/turno`) y preguntar cada unos
+    segundos (`GET`) hasta que el estado sea `adentro`. Reservar sin turno contesta 409.
+    En las funciones sin fila el turno contesta `sin_fila` y se reserva como siempre, así
+    que un cliente puede pedir el turno siempre y no tiene que saber cuáles tienen fila.
+
+    **Avisos al sistema del cliente (desde la 1.2.0).** Le avisamos al sistema del cliente
+    con un POST a la URL que nos dio cuando se confirma una compra, vence una reserva o se
+    devuelve un pago (ver `webhooks`). Cada aviso va firmado con un secreto que le damos
+    al cliente: `X-TicketStar-Firma: t=<hora unix>,v1=<HMAC-SHA256 de "<hora>.<cuerpo>">`.
+    El cliente tiene que verificar la firma y que la hora no tenga más de 5 minutos. Si
+    no contesta 2xx, reintentamos con una espera cada vez más larga (hasta 10 veces), así
+    que el mismo aviso puede llegar dos veces: el `id` sirve para reconocerlo.
+
     **Versiones.** Mientras sea v1 solo se hacen cambios compatibles: rutas nuevas,
     campos nuevos en las respuestas o campos opcionales nuevos en los pedidos. Quien
     usa la API tiene que ignorar los campos que no conoce. Las reglas están en
@@ -46,6 +69,8 @@ tags:
     description: Los eventos y funciones del cliente
   - name: Compra
     description: Sesiones de compra, butacas y reservas
+  - name: Pagos
+    description: El cobro de cada reserva, con la cuenta de la pasarela del cliente (desde la 1.2.0)
   - name: Órdenes
     description: Las compras confirmadas
   - name: Checkout
@@ -156,6 +181,76 @@ paths:
         "503":
           $ref: "#/components/responses/NoDisponible"
 
+  /v1/sesiones/{sesion_id}/turno:
+    post:
+      operationId: sacarTurno
+      x-servicio: ordenes
+      tags: [Compra]
+      summary: Saca turno en la fila de espera de una función (desde la 1.2.0)
+      description: |
+        Si la función no tiene fila contesta `sin_fila`: se puede reservar enseguida. Si
+        la sesión ya tenía turno lo deja donde estaba (llamarlo de nuevo no hace perder el
+        lugar). Si le tocó entrar y no reservó a tiempo, vuelve a la fila, al final.
+      parameters:
+        - $ref: "#/components/parameters/SesionId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PedidoTurno"
+      responses:
+        "200":
+          description: Cómo está el turno
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Turno"
+        "404":
+          $ref: "#/components/responses/NoExiste"
+        "409":
+          $ref: "#/components/responses/Conflicto"
+        "422":
+          $ref: "#/components/responses/DatosInvalidos"
+        "401":
+          $ref: "#/components/responses/NoAutenticado"
+        "403":
+          $ref: "#/components/responses/Prohibido"
+        "503":
+          $ref: "#/components/responses/NoDisponible"
+    get:
+      operationId: verTurno
+      x-servicio: ordenes
+      tags: [Compra]
+      summary: Cómo viene el turno en la fila (desde la 1.2.0)
+      description: Para preguntar cada unos segundos mientras se espera. 404 si no sacó turno.
+      parameters:
+        - $ref: "#/components/parameters/SesionId"
+        - name: funcion_id
+          in: query
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Cómo está el turno
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Turno"
+        "404":
+          $ref: "#/components/responses/NoExiste"
+        "409":
+          $ref: "#/components/responses/Conflicto"
+        "422":
+          $ref: "#/components/responses/DatosInvalidos"
+        "401":
+          $ref: "#/components/responses/NoAutenticado"
+        "403":
+          $ref: "#/components/responses/Prohibido"
+        "503":
+          $ref: "#/components/responses/NoDisponible"
+
   /v1/funciones/{funcion_id}/butacas:
     get:
       operationId: verButacas
@@ -193,6 +288,8 @@ paths:
       description: |
         O quedan reservadas todas las butacas pedidas o no queda ninguna. Si alguna ya la
         tiene otra persona, contesta 409 y dice cuál. Como mucho 6 butacas por reserva.
+        Si la función tiene fila de espera y la sesión todavía no está `adentro`, también
+        contesta 409 (desde la 1.2.0).
       requestBody:
         required: true
         content:
@@ -272,11 +369,15 @@ paths:
       operationId: confirmarReserva
       x-servicio: ordenes
       tags: [Compra]
-      summary: Confirma la compra (el cliente cobró por su cuenta)
+      summary: Confirma la compra de una reserva ya pagada
       description: |
         Las butacas pasan a vendidas y se crea la orden. Si se llama dos veces con la
         misma reserva (un doble clic), devuelve la misma orden y no crea otra. Cuando la
         orden queda confirmada se publica el aviso `orden.confirmada` (ver mensajes.v1.yaml).
+
+        Desde la 1.2.0 la compra se confirma sola cuando se aprueba el pago (`/v1/pagos`),
+        así que esta ruta ya no hace falta. Si se usa, solo confirma si la reserva tiene un
+        pago aprobado; si no, contesta 402.
       parameters:
         - $ref: "#/components/parameters/ReservaId"
       responses:
@@ -286,6 +387,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Orden"
+        "402":
+          $ref: "#/components/responses/FaltaElPago"
         "404":
           $ref: "#/components/responses/NoExiste"
         "409":
@@ -296,6 +399,139 @@ paths:
           $ref: "#/components/responses/NoAutenticado"
         "403":
           $ref: "#/components/responses/Prohibido"
+        "503":
+          $ref: "#/components/responses/NoDisponible"
+
+  /v1/pagos:
+    post:
+      operationId: pagarReserva
+      x-servicio: pagos
+      tags: [Pagos]
+      summary: Paga una reserva
+      description: |
+        **Forma A** (sin `pago_pasarela`): arma el cobro en la pasarela con la cuenta del
+        cliente y devuelve `url_pago`, a donde hay que mandar a la persona. Al terminar, la
+        pasarela la trae de vuelta (al checkout, o a `url_retorno` si lo pidió el sistema
+        del cliente) con `?pago=<id>`. El pago queda `pendiente` hasta que la pasarela avisa.
+
+        **Forma B** (con `pago_pasarela`): el cliente ya cobró en su cuenta de la pasarela
+        con `referencia_externa` = id de la reserva. Lo verificamos con la pasarela (que
+        exista, esté aprobado, sea de esta reserva y por el total) y confirmamos la compra
+        en el momento: la respuesta trae `estado: confirmado` y `orden_id`.
+
+        Si la reserva venció o se canceló mientras la persona pagaba y otra persona tomó
+        las butacas, el pago no se puede usar y se devuelve: `estado: reembolsado`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NuevoPago"
+      responses:
+        "201":
+          description: El pago
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Pago"
+        "402":
+          $ref: "#/components/responses/FaltaElPago"
+        "404":
+          $ref: "#/components/responses/NoExiste"
+        "409":
+          $ref: "#/components/responses/Conflicto"
+        "422":
+          $ref: "#/components/responses/DatosInvalidos"
+        "401":
+          $ref: "#/components/responses/NoAutenticado"
+        "403":
+          $ref: "#/components/responses/Prohibido"
+        "503":
+          $ref: "#/components/responses/NoDisponible"
+
+  /v1/pagos/{pago_id}:
+    get:
+      operationId: verPago
+      x-servicio: pagos
+      tags: [Pagos]
+      summary: Cómo está un pago
+      description: El checkout lo consulta al volver de la pasarela, hasta que el pago se confirma.
+      parameters:
+        - $ref: "#/components/parameters/PagoId"
+      responses:
+        "200":
+          description: El pago
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Pago"
+        "404":
+          $ref: "#/components/responses/NoExiste"
+        "422":
+          $ref: "#/components/responses/DatosInvalidos"
+        "401":
+          $ref: "#/components/responses/NoAutenticado"
+        "403":
+          $ref: "#/components/responses/Prohibido"
+        "503":
+          $ref: "#/components/responses/NoDisponible"
+
+  /webhooks/pasarela:
+    post:
+      operationId: avisoDeLaPasarela
+      x-servicio: pagos
+      tags: [Pagos]
+      summary: Aviso de la pasarela de pagos (no lo usa el cliente)
+      description: |
+        La pasarela lo manda cuando cambia un pago de la cuenta del cliente. No trae nuestra
+        credencial: viene firmado con el secreto de la cuenta del cliente en la pasarela
+        (`X-Pasarela-Firma: t=<hora>,v1=<HMAC-SHA256 de "<hora>.<cuerpo>">`). Si la firma
+        no es válida o tiene más de 5 minutos, contestamos 401. Aun con la firma bien, no le
+        creemos al contenido: le preguntamos a la pasarela cómo está el pago.
+      security: []
+      parameters:
+        - name: X-Pasarela-Firma
+          in: header
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pago_id]
+              properties:
+                pago_id:
+                  type: string
+                tipo:
+                  type: string
+                estado:
+                  type: string
+      responses:
+        "200":
+          description: Recibido (la pasarela no lo vuelve a mandar)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [recibido, resultado]
+                properties:
+                  recibido:
+                    type: boolean
+                  resultado:
+                    type: string
+        "401":
+          description: La firma no es válida o es vieja
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          $ref: "#/components/responses/Conflicto"
+        "422":
+          $ref: "#/components/responses/DatosInvalidos"
         "503":
           $ref: "#/components/responses/NoDisponible"
 
@@ -383,6 +619,104 @@ paths:
         "422":
           $ref: "#/components/responses/DatosInvalidos"
 
+webhooks:
+  # Entrega 6. Los avisos que TicketStar le manda al sistema del cliente (POST a la URL que
+  # nos dio). Ver "Avisos al sistema del cliente" en la descripción.
+  ordenConfirmada:
+    post:
+      operationId: avisarOrdenConfirmada
+      summary: Se confirmó una compra
+      description: |
+        Se manda cada vez que se confirma una compra, venga de la forma A o de la B.
+        Sirve sobre todo cuando la pasarela confirma el pago después de que la persona
+        se fue del checkout. `datos` es el aviso orden.confirmada de mensajes.v1.yaml.
+      parameters:
+        - $ref: "#/components/parameters/EventoTicketStar"
+        - $ref: "#/components/parameters/FirmaTicketStar"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AvisoTicketStar"
+            example:
+              id: 6b0f3c2e-1d4a-4b5c-8e9f-0a1b2c3d4e5f
+              tipo: orden.confirmada
+              creado: "2026-12-10T21:45:03+00:00"
+              datos:
+                orden_id: 3f2a9c1b-6d1e-4c55-9a0e-2b7c1d9e8f10
+                codigo: 3F2A9C1B
+                cliente: teatro-avenida
+                usuario_externo: socio-1024
+                evento: Noche de stand up
+                butacas: [Platea-A-1, Platea-A-2]
+                total: 18000
+      responses:
+        "200":
+          description: Recibido. Cualquier 2xx sirve; si no, reintentamos.
+      security: []
+  reservaVencida:
+    post:
+      operationId: avisarReservaVencida
+      summary: Venció una reserva sin pagarse
+      description: |
+        Las butacas ya se soltaron. Si después llega un pago de esa reserva, se devuelve
+        (y llega pagoReembolsado). `datos` es el aviso reserva.vencida de mensajes.v1.yaml.
+      parameters:
+        - $ref: "#/components/parameters/EventoTicketStar"
+        - $ref: "#/components/parameters/FirmaTicketStar"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AvisoTicketStar"
+            example:
+              id: 6b0f3c2e-1d4a-4b5c-8e9f-0a1b2c3d4e5f
+              tipo: reserva.vencida
+              creado: "2026-12-10T21:45:03+00:00"
+              datos:
+                reserva_id: 9b1d2c3e-5f60-4a71-8b92-0c1d2e3f4a5b
+                cliente: teatro-avenida
+                usuario_externo: socio-1024
+                butacas: [Platea-A-1, Platea-A-2]
+                total: 18000
+      responses:
+        "200":
+          description: Recibido. Cualquier 2xx sirve; si no, reintentamos.
+      security: []
+  pagoReembolsado:
+    post:
+      operationId: avisarPagoReembolsado
+      summary: Se devolvió un pago
+      description: |
+        Un pago aprobado que no se pudo usar (la reserva venció o ya estaba pagada) se
+        devuelve con la cuenta del cliente en la pasarela. `datos` es el aviso
+        pago.reembolsado de mensajes.v1.yaml.
+      parameters:
+        - $ref: "#/components/parameters/EventoTicketStar"
+        - $ref: "#/components/parameters/FirmaTicketStar"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AvisoTicketStar"
+            example:
+              id: 6b0f3c2e-1d4a-4b5c-8e9f-0a1b2c3d4e5f
+              tipo: pago.reembolsado
+              creado: "2026-12-10T21:45:03+00:00"
+              datos:
+                pago_id: 4c5d6e7f-8091-4a2b-9c3d-4e5f60718293
+                reserva_id: 9b1d2c3e-5f60-4a71-8b92-0c1d2e3f4a5b
+                cliente: teatro-avenida
+                monto: 18000
+                motivo: La reserva venció y otra persona tomó las butacas
+      responses:
+        "200":
+          description: Recibido. Cualquier 2xx sirve; si no, reintentamos.
+      security: []
+
 security:
   - claveApi: []
   - tokenCheckout: []
@@ -404,6 +738,22 @@ components:
         compra y solo permite ver la cartelera y hacer la compra de esa sesión.
 
   parameters:
+    EventoTicketStar:
+      name: X-TicketStar-Evento
+      in: header
+      required: true
+      description: El tipo de aviso (el mismo que el campo `tipo` del cuerpo)
+      schema:
+        type: string
+        enum: [orden.confirmada, reserva.vencida, pago.reembolsado]
+    FirmaTicketStar:
+      name: X-TicketStar-Firma
+      in: header
+      required: true
+      description: t=<hora unix>,v1=<HMAC-SHA256 en hexa de "<hora>.<cuerpo>" con el secreto del cliente>
+      schema:
+        type: string
+        pattern: "^t=\\d+,v1=[0-9a-f]{64}$"
     EventoId:
       name: evento_id
       in: path
@@ -432,6 +782,13 @@ components:
         format: uuid
     OrdenId:
       name: orden_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    PagoId:
+      name: pago_id
       in: path
       required: true
       schema:
@@ -471,6 +828,12 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/Error"
+    FaltaElPago:
+      description: La reserva no tiene un pago aprobado, o la pasarela rechazó el pago
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
     DatosInvalidos:
       description: El pedido está mal armado (falta un dato, un id no tiene el formato, una butaca no existe...)
       content:
@@ -485,6 +848,24 @@ components:
             $ref: "#/components/schemas/Error"
 
   schemas:
+    AvisoTicketStar:
+      type: object
+      description: Lo que le mandamos al sistema del cliente en cada aviso (webhooks)
+      required: [id, tipo, creado, datos]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Único por aviso. Si llega dos veces (un reintento), es el mismo id.
+        tipo:
+          type: string
+          enum: [orden.confirmada, reserva.vencida, pago.reembolsado]
+        creado:
+          type: string
+          format: date-time
+        datos:
+          type: object
+          description: El aviso de ese tipo, con la forma que tiene en mensajes.v1.yaml
     Error:
       type: object
       required: [detail]
@@ -622,6 +1003,46 @@ components:
           type: string
         fecha:
           $ref: "#/components/schemas/FechaLocal"
+        fila:
+          type: boolean
+          description: Desde la 1.2.0, si la función tiene la fila de espera prendida
+
+    PedidoTurno:
+      type: object
+      required: [funcion_id]
+      properties:
+        funcion_id:
+          type: integer
+
+    Turno:
+      type: object
+      required: [funcion_id, estado]
+      properties:
+        funcion_id:
+          type: integer
+        estado:
+          type: string
+          enum: [sin_fila, esperando, adentro, vencido]
+          description: |
+            sin_fila: la función no tiene fila, se puede reservar. esperando: todavía no.
+            adentro: ya puede reservar, hasta `hasta`. vencido: entró y no reservó a tiempo,
+            hay que volver a sacar turno.
+        adelante:
+          type: integer
+          description: Cuántas personas tiene adelante (solo esperando)
+        espera_estimada:
+          type: integer
+          description: Cuántos segundos calculamos que le falta (solo esperando)
+        tanda:
+          type: integer
+          description: Cuántas personas entran por tanda
+        cada_segundos:
+          type: integer
+          description: Cada cuántos segundos entra una tanda
+        hasta:
+          type: string
+          format: date-time
+          description: Hasta cuándo puede reservar (adentro o vencido)
 
     Butaca:
       type: object
@@ -753,6 +1174,62 @@ components:
           description: Una por butaca (desde la 1.1.0). Las compras de antes de la 1.1.0 no tienen.
           items:
             $ref: "#/components/schemas/Entrada"
+        pago_id:
+          description: Con qué pago se confirmó (desde la 1.2.0). Las compras de antes no tienen.
+          type: [string, "null"]
+          format: uuid
+
+    NuevoPago:
+      type: object
+      required: [reserva_id]
+      properties:
+        reserva_id:
+          type: string
+          format: uuid
+        pago_pasarela:
+          description: Forma B. El id del pago que el cliente ya cobró en su cuenta de la pasarela.
+          type: [string, "null"]
+        url_retorno:
+          description: |
+            Forma A. A dónde vuelve la persona después de pagar. Solo lo puede elegir el sistema
+            del cliente; desde el checkout siempre se vuelve al checkout.
+          type: [string, "null"]
+
+    Pago:
+      type: object
+      required: [id, reserva_id, estado, monto, orden_id, detalle, creado, actualizado]
+      properties:
+        id:
+          type: string
+          format: uuid
+        reserva_id:
+          type: string
+          format: uuid
+        estado:
+          type: string
+          description: |
+            `pendiente` (se armó el cobro y la persona no pagó todavía), `rechazado`, `aprobado`
+            (cobrado, confirmando la compra), `confirmado` (hay orden) o `reembolsado` (no se
+            pudo confirmar la compra y se devolvió la plata).
+          enum: [pendiente, rechazado, aprobado, confirmado, reembolsado]
+        monto:
+          type: integer
+          minimum: 0
+        orden_id:
+          type: [string, "null"]
+          format: uuid
+        detalle:
+          description: Por qué se rechazó o se devolvió, o qué se está esperando
+          type: [string, "null"]
+        creado:
+          type: string
+          format: date-time
+        actualizado:
+          type: string
+          format: date-time
+        url_pago:
+          description: Solo al crear un pago de la forma A. La página de la pasarela donde paga la persona.
+          type: string
 
     Entrada:
       type: object

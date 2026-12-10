@@ -1,7 +1,8 @@
 """Servicio de notificaciones de TicketStar.
 
 No tiene API: es un proceso que escucha una cola de RabbitMQ y, por cada orden
-confirmada, le manda a la persona el mail con sus entradas.
+confirmada, le manda a la persona el mail con sus entradas. Desde la Entrega 6
+también le avisa al sistema de cada cliente (webhooks firmados, avisos_clientes.py).
 
 Es asíncrono porque nadie está mirando la pantalla esperando el mail. Si este
 servicio está apagado, los avisos se juntan en la cola y se mandan cuando vuelve.
@@ -10,6 +11,7 @@ import io
 import json
 import os
 import smtplib
+import threading
 import time
 from email.message import EmailMessage
 from html import escape
@@ -21,6 +23,8 @@ import psycopg
 
 from comun import base as base_comun
 from comun import tls
+
+from . import avisos_clientes
 
 DATABASE_URL = os.environ.get(
     "DATABASE_URL", "postgresql://ticketstar:ticketstar@localhost:5432/ticketstar"
@@ -61,6 +65,7 @@ def esperar_base(intentos=30):
             with conectar() as conn:
                 conn.execute("SELECT pg_advisory_xact_lock(1003)")
                 conn.execute(TABLAS)
+                avisos_clientes.preparar(conn)
                 return
         except psycopg.OperationalError:
             print(f"Esperando a la base ({intento}/{intentos})...", flush=True)
@@ -173,6 +178,8 @@ def escuchar():
 
 if __name__ == "__main__":
     esperar_base()
+    threading.Thread(target=avisos_clientes.escuchar_siempre, args=(conectar,), daemon=True).start()
+    threading.Thread(target=avisos_clientes.repartir, args=(conectar,), daemon=True).start()
     while True:
         try:
             escuchar()

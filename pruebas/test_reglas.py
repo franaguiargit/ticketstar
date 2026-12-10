@@ -46,7 +46,7 @@ def test_las_ordenes_de_un_cliente_no_aparecen_en_otro(teatro, club):
     funcion_id = teatro.una_funcion()
     sesion = teatro.abrir_sesion("socio-compartido")
     reserva = teatro.reservar(sesion, funcion_id, teatro.libres(funcion_id, 1)).json()
-    orden = teatro.post(f"/v1/reservas/{reserva['id']}/confirmar").json()
+    orden = teatro.comprar_reserva(reserva)
 
     del_teatro = teatro.get("/v1/ordenes?usuario_externo=socio-compartido").json()["ordenes"]
     assert orden["id"] in [o["id"] for o in del_teatro]
@@ -88,10 +88,17 @@ def test_confirmar_dos_veces_da_la_misma_orden(teatro):
     butaca = teatro.libres(funcion_id, 1)
     reserva = teatro.reservar(teatro.abrir_sesion("socio-doble-clic"), funcion_id, butaca).json()
 
+    # Sin pagar no se confirma (desde la Entrega 6)
+    assert teatro.post(f"/v1/reservas/{reserva['id']}/confirmar").status == 402
+    cobro = teatro.cobrar(reserva, avisar=False)
+    pago = teatro.post("/v1/pagos", {"reserva_id": reserva["id"], "pago_pasarela": cobro["id"]}).json()
+    # El mismo pago informado dos veces (un doble clic en el sitio del club) es el mismo pago
+    otra_vez = teatro.post("/v1/pagos", {"reserva_id": reserva["id"], "pago_pasarela": cobro["id"]}).json()
+    assert otra_vez["id"] == pago["id"] and otra_vez["orden_id"] == pago["orden_id"]
     primera = teatro.post(f"/v1/reservas/{reserva['id']}/confirmar")
     segunda = teatro.post(f"/v1/reservas/{reserva['id']}/confirmar")
     assert primera.status == segunda.status == 200
-    assert primera.json()["id"] == segunda.json()["id"]
+    assert primera.json()["id"] == segunda.json()["id"] == pago["orden_id"]
     assert teatro.butacas(funcion_id)[butaca[0]] == "vendida"
     # Una butaca vendida ya no se puede reservar ni soltar
     assert teatro.reservar(teatro.abrir_sesion("socio-tarde"), funcion_id, butaca).status == 409
@@ -124,7 +131,9 @@ def test_una_reserva_que_no_se_paga_se_vence(teatro):
     nueva = teatro.reservar(teatro.abrir_sesion("socio-rapido"), funcion_id, butaca)
     assert nueva.status == 201
 
-    # El primero llega tarde a pagar: su reserva ya no vale y la butaca sigue siendo del segundo
-    assert teatro.post(f"/v1/reservas/{vieja['id']}/confirmar").status == 409
-    assert teatro.post(f"/v1/reservas/{nueva.json()['id']}/confirmar").status == 200
+    # El primero llega tarde a pagar: su reserva ya no vale, se le devuelve la plata y la
+    # butaca sigue siendo del segundo
+    tarde = teatro.pagar(vieja).json()
+    assert tarde["estado"] == "reembolsado", tarde
+    assert teatro.pagar(nueva.json()).json()["estado"] == "confirmado"
     assert teatro.butacas(funcion_id)[butaca[0]] == "vendida"
