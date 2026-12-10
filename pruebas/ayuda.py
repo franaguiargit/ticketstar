@@ -8,7 +8,9 @@ _sufijo = "" if PUERTO == "80" else f":{PUERTO}"
 # Lo que abre el navegador
 URL_TEATRO = f"http://teatro-avenida.ticketstar.localhost{_sufijo}"
 SITIO_TEATRO = os.environ.get("SITIO_TEATRO", "http://localhost:3001")
+SITIO_CLUB = os.environ.get("SITIO_CLUB", "http://localhost:3002")
 CASILLA = os.environ.get("CASILLA_MAIL", "http://localhost:8025")
+CONSUL = os.environ.get("CONSUL_URL", "http://localhost:8500")
 GATEWAY = f"http://127.0.0.1{_sufijo}"
 
 # Si órdenes se levantó con una reserva corta (SEGUNDOS_RESERVA=3), se prueba el vencimiento

@@ -1,0 +1,24 @@
+# Sitio de prueba del Club Atlético (forma B: solo API).
+#
+# Igual que el del teatro, corre aparte de TicketStar, como si fuera el sistema de
+# otra empresa, y llega al gateway por la red "ticketstar-publica". Antes hay que
+# levantar TicketStar, que es el que crea esa red.
+#
+#   docker compose up -d --build     y después abrir http://localhost:3002
+
+name: club-atletico
+
+services:
+  web:
+    build: .
+    ports:
+      - "3002:3000"
+    environment:
+      TICKETSTAR_API: http://club-atletico.ticketstar.localhost
+    networks:
+      - ticketstar-publica
+    restart: unless-stopped
+
+networks:
+  ticketstar-publica:
+    external: true

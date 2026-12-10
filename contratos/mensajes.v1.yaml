@@ -1,0 +1,131 @@
+asyncapi: 3.0.0
+info:
+  title: TicketStar - avisos entre servicios (RabbitMQ)
+  version: 1.0.0
+  description: |
+    Los avisos que nuestros servicios se mandan por RabbitMQ (el canal asíncrono de la
+    Entrega 3). Es el contrato entre el que publica y el que escucha: ninguno de los dos
+    conoce al otro, solo el exchange y la forma del mensaje.
+
+    Las reglas de versión son las mismas que en la API (ver `contratos/README.md`):
+    en la v1 se pueden agregar campos, no sacarlos ni cambiarles el tipo. El que escucha
+    tiene que ignorar los campos que no conoce.
+
+    **Entrega "al menos una vez".** RabbitMQ puede entregar el mismo aviso más de una
+    vez (por ejemplo si el que escucha se cae antes de confirmarlo). Cada aviso lleva un
+    `message_id` único en las propiedades de AMQP, y el que escucha lo tiene que usar
+    para no procesarlo dos veces.
+defaultContentType: application/json
+
+servers:
+  desarrollo:
+    host: rabbitmq:5672
+    protocol: amqp
+    description: El RabbitMQ del docker compose (red interna)
+
+channels:
+  ordenConfirmada:
+    address: orden.confirmada
+    description: Se publica cada vez que se confirma una compra.
+    messages:
+      ordenConfirmada:
+        $ref: "#/components/messages/OrdenConfirmada"
+    bindings:
+      amqp:
+        is: routingKey
+        exchange:
+          name: ticketstar
+          type: topic
+          durable: true
+          autoDelete: false
+          vhost: /
+
+operations:
+  publicarOrdenConfirmada:
+    action: send
+    x-servicio: ordenes
+    summary: Órdenes avisa que se confirmó una compra
+    description: |
+      El aviso se guarda en la tabla ordenes.mensajes en la misma transacción que la
+      orden, y un hilo aparte lo publica (con confirmación de RabbitMQ). Si RabbitMQ está
+      caído, sale cuando vuelve.
+    channel:
+      $ref: "#/channels/ordenConfirmada"
+    messages:
+      - $ref: "#/channels/ordenConfirmada/messages/ordenConfirmada"
+  recibirOrdenConfirmada:
+    action: receive
+    x-servicio: notificaciones
+    summary: Notificaciones manda el mail con las entradas
+    description: |
+      Escucha la cola durable "notificaciones" y confirma cada aviso recién después de
+      mandar el mail. Si el aviso ya lo había procesado (mismo message_id), no lo repite.
+    channel:
+      $ref: "#/channels/ordenConfirmada"
+    messages:
+      - $ref: "#/channels/ordenConfirmada/messages/ordenConfirmada"
+    bindings:
+      amqp:
+        ack: true
+
+components:
+  messages:
+    OrdenConfirmada:
+      name: orden.confirmada
+      title: Orden confirmada
+      contentType: application/json
+      payload:
+        $ref: "#/components/schemas/OrdenConfirmada"
+      examples:
+        - name: compra-en-el-teatro
+          payload:
+            orden_id: 3f2a9c1b-6d1e-4c55-9a0e-2b7c1d9e8f10
+            codigo: 3F2A9C1B
+            cliente: teatro-avenida
+            cliente_nombre: Teatro Avenida
+            usuario_externo: socio-1024
+            email: ana@example.com
+            evento: Noche de stand up
+            lugar: Sala chica
+            fecha: "2026-12-14T22:00:00"
+            butacas: [Platea-A-1, Platea-A-2]
+            total: 18000
+
+  schemas:
+    OrdenConfirmada:
+      type: object
+      required: [orden_id, codigo, cliente, cliente_nombre, usuario_externo, email, evento, lugar, fecha, butacas, total]
+      properties:
+        orden_id:
+          type: string
+          format: uuid
+        codigo:
+          type: string
+          description: Código corto de la compra, el que ve la persona
+        cliente:
+          type: string
+          description: El subdominio del cliente
+        cliente_nombre:
+          type: string
+          description: El nombre del cliente para mostrar (va como remitente del mail)
+        usuario_externo:
+          type: string
+        email:
+          type: [string, "null"]
+          description: Si es null no se manda mail
+        evento:
+          type: string
+        lugar:
+          type: string
+        fecha:
+          type: string
+          description: Hora local de la sala, sin zona horaria
+          pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}$"
+        butacas:
+          type: array
+          minItems: 1
+          items:
+            type: string
+        total:
+          type: integer
+          minimum: 0

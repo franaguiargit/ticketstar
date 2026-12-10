@@ -23,8 +23,10 @@ SMTP_HOST = os.environ.get("SMTP_HOST", "mail")
 SMTP_PORT = int(os.environ.get("SMTP_PORT", "1025"))
 REMITENTE = os.environ.get("REMITENTE", "entradas@ticketstar.example")
 
+# Lo que escuchamos está en el contrato contratos/mensajes.v1.yaml
 EXCHANGE = "ticketstar"
 COLA = "notificaciones"
+AVISO = "orden.confirmada"
 
 TABLAS = """
 CREATE SCHEMA IF NOT EXISTS notificaciones;
@@ -129,7 +131,7 @@ def escuchar():
     canal.exchange_declare(EXCHANGE, exchange_type="topic", durable=True)
     # La cola es durable: si se reinicia RabbitMQ, los avisos pendientes no se pierden
     canal.queue_declare(COLA, durable=True)
-    canal.queue_bind(COLA, EXCHANGE, routing_key="orden.confirmada")
+    canal.queue_bind(COLA, EXCHANGE, routing_key=AVISO)
     canal.basic_qos(prefetch_count=1)  # de a uno por vez
     canal.basic_consume(COLA, al_recibir)
     print("Escuchando la cola de notificaciones", flush=True)

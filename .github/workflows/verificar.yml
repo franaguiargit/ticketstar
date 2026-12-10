@@ -1,0 +1,66 @@
+# Se corre solo en cada push a main (y se puede correr a mano desde la pestaña Actions).
+# Así que el código cumpla los contratos no depende de que alguno se acuerde de verificarlo.
+name: Verificar
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  contratos:
+    name: Los contratos contra el código
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Instalar lo que necesitan los servicios y el verificador
+        run: >
+          pip install -r contratos/requirements.txt
+          -r servicios/eventos/requirements.txt
+          -r servicios/ordenes/requirements.txt
+          -r servicios/notificaciones/requirements.txt
+      - name: Verificar los contratos
+        run: python contratos/verificar.py
+
+  sistema:
+    name: El sistema completo en Docker
+    runs-on: ubuntu-latest
+    needs: contratos
+    steps:
+      - uses: actions/checkout@v4
+      - name: Levantar TicketStar (con dos instancias de órdenes) y los sitios de los clientes
+        run: |
+          docker compose up -d --build --scale ordenes=2
+          docker compose -f clientes-demo/teatro-avenida/docker-compose.yml up -d --build
+          docker compose -f clientes-demo/club-atletico/docker-compose.yml up -d --build
+      - name: Esperar a que los servicios se anoten en Consul
+        run: |
+          for i in $(seq 60); do
+            if curl -sf -H "Host: teatro-avenida.ticketstar.localhost" http://127.0.0.1/v1/eventos > /dev/null \
+               && [ "$(curl -s 'http://127.0.0.1:8500/v1/health/service/ordenes?passing=true' | grep -o '"ServiceID"' | wc -l)" = "2" ] \
+               && curl -sf http://localhost:3001/salud > /dev/null && curl -sf http://localhost:3002/salud > /dev/null; then
+              docker compose ps
+              exit 0
+            fi
+            sleep 2
+          done
+          docker compose ps
+          exit 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Instalar las pruebas y el navegador
+        run: |
+          pip install -r pruebas/requirements.txt
+          python -m playwright install --with-deps chromium
+      - name: Pruebas de contrato, de navegador y de descubrimiento
+        run: pytest pruebas -v
+      - name: Caso de concurrencia
+        run: python pruebas/concurrencia.py
+      - name: Logs de los contenedores (si algo falló)
+        if: failure()
+        run: docker compose logs --no-color --tail 200

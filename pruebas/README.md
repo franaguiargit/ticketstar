@@ -8,6 +8,9 @@ Acá están las pruebas que corremos contra el sistema levantado (ver el [README
 | `test_compra.py` | La compra completa en un navegador: sitio del teatro, checkout, reserva, pago, mail y "Mis entradas". | pytest y Playwright |
 | `test_misma_butaca.py` | Dos navegadores que eligen la misma butaca y tocan "Reservar" a la vez. | pytest y Playwright |
 | `test_reglas.py` | Las reglas del diseño: que un cliente no vea nada de otro, que solo se entre por el gateway y que la reserva quede entera o no quede. | pytest y Playwright |
+| `test_contratos.py` | Que cada respuesta de la API cumpla el contrato (`contratos/api-clientes.v1.yaml`): códigos de estado, campos y tipos. Al final revisa que se haya probado cada operación del contrato. | pytest y Playwright |
+| `test_club.py` | La compra por la forma B en el sitio del Club Atlético, sin pasar nunca por TicketStar. | pytest y Playwright |
+| `test_descubrimiento.py` | Que los servicios estén anotados en Consul y que el gateway reparta entre las instancias sanas que da Consul. | pytest y Playwright |
 
 ## El caso de concurrencia
 
@@ -47,9 +50,9 @@ Para mostrar que el problema existe de verdad, órdenes tiene guardada la versi�
 
 Las dos versiones están una al lado de la otra en [`servicios/ordenes/app/reservas.py`](../servicios/ordenes/app/reservas.py): `tomar_butaca` y `tomar_butaca_sin_control`.
 
-## Las pruebas de navegador
+## Las pruebas de navegador y de contrato
 
-Usan [Playwright](https://playwright.dev/python/), que maneja un navegador de verdad. Hay que tener levantados TicketStar y el sitio del teatro.
+Usan [Playwright](https://playwright.dev/python/), que maneja un navegador de verdad (y también lo usamos para los pedidos a la API). Hay que tener levantados TicketStar y los sitios del teatro y del club.
 
 ```bash
 pip install -r pruebas/requirements.txt
@@ -66,6 +69,8 @@ PUERTO_GATEWAY=8080 pytest pruebas          # en PowerShell: $env:PUERTO_GATEWAY
 ```
 
 Las pruebas compran entradas de verdad en la base de prueba. Para volver a tener las salas vacías: `docker compose down -v` y levantar de nuevo.
+
+Para correr solo las de contrato: `pytest pruebas/test_contratos.py`. La otra mitad de la verificación de los contratos no necesita nada levantado: `python contratos/verificar.py` (ver [contratos/README.md](../contratos/README.md)).
 
 ### El vencimiento de la reserva
 

@@ -14,6 +14,9 @@ from psycopg.types.json import Jsonb
 from . import cartelera
 from .base import conectar
 
+# El tipo de aviso que se publica en RabbitMQ (contratos/mensajes.v1.yaml)
+AVISO_ORDEN_CONFIRMADA = "orden.confirmada"
+
 DURACION_RESERVA = timedelta(seconds=int(os.environ.get("SEGUNDOS_RESERVA", "600")))
 MAX_BUTACAS = 6
 
@@ -246,22 +249,28 @@ def confirmar(cliente, cliente_nombre, reserva_id):
         # El aviso se guarda en la misma transacción que la orden. Si RabbitMQ está
         # caído la compra no falla: el mensaje queda acá y sale cuando vuelve.
         conn.execute(
-            "INSERT INTO mensajes (id, tipo, datos) VALUES (%s, 'orden.confirmada', %s)",
-            (uuid.uuid4(), Jsonb({
-                "orden_id": str(orden_id),
-                "codigo": orden["codigo"],
-                "cliente": cliente,
-                "cliente_nombre": cliente_nombre,
-                "usuario_externo": orden["usuario_externo"],
-                "email": orden["email"],
-                "evento": orden["evento"],
-                "lugar": orden["lugar"],
-                "fecha": orden["fecha"].isoformat(),
-                "butacas": orden["butacas"],
-                "total": orden["total"],
-            })),
+            "INSERT INTO mensajes (id, tipo, datos) VALUES (%s, %s, %s)",
+            (uuid.uuid4(), AVISO_ORDEN_CONFIRMADA, Jsonb(aviso_orden_confirmada(orden, cliente, cliente_nombre))),
         )
     return orden
+
+
+def aviso_orden_confirmada(orden, cliente, cliente_nombre):
+    """El aviso "orden.confirmada" que va a RabbitMQ. Su forma está en el contrato
+    contratos/mensajes.v1.yaml: si se cambia algo acá, contratos/verificar.py avisa."""
+    return {
+        "orden_id": str(orden["id"]),
+        "codigo": orden["codigo"],
+        "cliente": cliente,
+        "cliente_nombre": cliente_nombre,
+        "usuario_externo": orden["usuario_externo"],
+        "email": orden["email"],
+        "evento": orden["evento"],
+        "lugar": orden["lugar"],
+        "fecha": orden["fecha"].isoformat(),
+        "butacas": orden["butacas"],
+        "total": orden["total"],
+    }
 
 
 def buscar_orden(cliente, orden_id):

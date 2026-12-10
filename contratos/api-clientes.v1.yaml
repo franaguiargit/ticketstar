@@ -1,0 +1,667 @@
+openapi: 3.1.0
+info:
+  title: TicketStar - API para clientes
+  version: 1.0.0
+  description: |
+    Es la API que usan los sistemas de nuestros clientes (teatros, clubes, productoras)
+    para vender entradas con TicketStar. Todo entra por el gateway.
+
+    **De qué cliente es cada pedido.** Cada cliente tiene su subdominio
+    (`teatro-avenida.ticketstar.localhost`). El gateway saca el cliente de ahí y se lo
+    pasa a nuestros servicios; el que llama no lo elige. Un cliente nunca ve datos de otro:
+    si pide algo de otro cliente recibe un 404, igual que si no existiera.
+
+    **Dos formas de usarla.** En la forma A el cliente abre una sesión de compra y manda
+    a la persona a nuestro checkout (`url_checkout`). En la forma B el cliente arma su
+    propia pantalla y usa directamente las rutas de butacas, reservas y órdenes.
+
+    **Autenticación.** En esta versión todavía no hay. Se agrega en la Entrega 5.
+
+    **Versiones.** Mientras sea v1 solo se hacen cambios compatibles: rutas nuevas,
+    campos nuevos en las respuestas o campos opcionales nuevos en los pedidos. Quien
+    usa la API tiene que ignorar los campos que no conoce. Las reglas están en
+    `contratos/README.md`.
+
+    `x-servicio` dice qué servicio de TicketStar atiende cada ruta. Al cliente no le
+    importa, pero lo usamos para verificar el contrato contra el código y el gateway.
+servers:
+  - url: http://{cliente}.ticketstar.localhost
+    description: Desarrollo, con docker compose
+    variables:
+      cliente:
+        default: teatro-avenida
+        description: El subdominio del cliente
+tags:
+  - name: Cartelera
+    description: Los eventos y funciones del cliente
+  - name: Compra
+    description: Sesiones de compra, butacas y reservas
+  - name: Órdenes
+    description: Las compras confirmadas
+  - name: Checkout
+    description: La página de compra que alojamos nosotros (forma A)
+
+paths:
+  /v1/eventos:
+    get:
+      operationId: listarEventos
+      x-servicio: eventos
+      tags: [Cartelera]
+      summary: La cartelera del cliente
+      description: Todos los eventos del cliente con sus funciones.
+      responses:
+        "200":
+          description: La cartelera
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Cartelera"
+        "503":
+          $ref: "#/components/responses/NoDisponible"
+
+  /v1/eventos/{evento_id}:
+    get:
+      operationId: verEvento
+      x-servicio: eventos
+      tags: [Cartelera]
+      summary: Un evento con sus funciones
+      parameters:
+        - $ref: "#/components/parameters/EventoId"
+      responses:
+        "200":
+          description: El evento
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Evento"
+        "404":
+          $ref: "#/components/responses/NoExiste"
+        "422":
+          $ref: "#/components/responses/DatosInvalidos"
+        "503":
+          $ref: "#/components/responses/NoDisponible"
+
+  /v1/sesiones:
+    post:
+      operationId: abrirSesion
+      x-servicio: ordenes
+      tags: [Compra]
+      summary: Abre una sesión de compra en nombre de un usuario del cliente
+      description: |
+        El sistema del cliente la abre cuando su usuario toca "Comprar". La sesión dura
+        15 minutos. En la forma A, después hay que mandar a la persona a `url_checkout`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NuevaSesion"
+      responses:
+        "201":
+          description: La sesión quedó abierta
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SesionCreada"
+        "422":
+          $ref: "#/components/responses/DatosInvalidos"
+        "503":
+          $ref: "#/components/responses/NoDisponible"
+
+  /v1/sesiones/{sesion_id}:
+    get:
+      operationId: verSesion
+      x-servicio: ordenes
+      tags: [Compra]
+      summary: Una sesión de compra
+      parameters:
+        - $ref: "#/components/parameters/SesionId"
+      responses:
+        "200":
+          description: La sesión
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Sesion"
+        "404":
+          $ref: "#/components/responses/NoExiste"
+        "422":
+          $ref: "#/components/responses/DatosInvalidos"
+        "503":
+          $ref: "#/components/responses/NoDisponible"
+
+  /v1/funciones/{funcion_id}/butacas:
+    get:
+      operationId: verButacas
+      x-servicio: ordenes
+      tags: [Compra]
+      summary: El mapa de butacas de una función, con el estado de cada una
+      description: |
+        Una butaca reservada cuya reserva ya venció se devuelve como `libre`.
+      parameters:
+        - $ref: "#/components/parameters/FuncionId"
+      responses:
+        "200":
+          description: La función y sus butacas, en el orden de la sala
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MapaDeButacas"
+        "404":
+          $ref: "#/components/responses/NoExiste"
+        "422":
+          $ref: "#/components/responses/DatosInvalidos"
+        "503":
+          $ref: "#/components/responses/NoDisponible"
+
+  /v1/reservas:
+    post:
+      operationId: reservarButacas
+      x-servicio: ordenes
+      tags: [Compra]
+      summary: Reserva butacas por un rato (10 minutos)
+      description: |
+        O quedan reservadas todas las butacas pedidas o no queda ninguna. Si alguna ya la
+        tiene otra persona, contesta 409 y dice cuál. Como mucho 6 butacas por reserva.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NuevaReserva"
+      responses:
+        "201":
+          description: Las butacas quedaron reservadas
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Reserva"
+        "404":
+          $ref: "#/components/responses/NoExiste"
+        "409":
+          $ref: "#/components/responses/Conflicto"
+        "422":
+          $ref: "#/components/responses/DatosInvalidos"
+        "503":
+          $ref: "#/components/responses/NoDisponible"
+
+  /v1/reservas/{reserva_id}:
+    get:
+      operationId: verReserva
+      x-servicio: ordenes
+      tags: [Compra]
+      summary: Una reserva
+      parameters:
+        - $ref: "#/components/parameters/ReservaId"
+      responses:
+        "200":
+          description: La reserva
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Reserva"
+        "404":
+          $ref: "#/components/responses/NoExiste"
+        "422":
+          $ref: "#/components/responses/DatosInvalidos"
+        "503":
+          $ref: "#/components/responses/NoDisponible"
+    delete:
+      operationId: cancelarReserva
+      x-servicio: ordenes
+      tags: [Compra]
+      summary: Cancela una reserva que todavía no se pagó y suelta sus butacas
+      parameters:
+        - $ref: "#/components/parameters/ReservaId"
+      responses:
+        "204":
+          description: La reserva quedó cancelada
+        "404":
+          $ref: "#/components/responses/NoExiste"
+        "409":
+          $ref: "#/components/responses/Conflicto"
+        "422":
+          $ref: "#/components/responses/DatosInvalidos"
+        "503":
+          $ref: "#/components/responses/NoDisponible"
+
+  /v1/reservas/{reserva_id}/confirmar:
+    post:
+      operationId: confirmarReserva
+      x-servicio: ordenes
+      tags: [Compra]
+      summary: Confirma la compra (por ahora el pago es simulado)
+      description: |
+        Las butacas pasan a vendidas y se crea la orden. Si se llama dos veces con la
+        misma reserva (un doble clic), devuelve la misma orden y no crea otra. Cuando la
+        orden queda confirmada se publica el aviso `orden.confirmada` (ver mensajes.v1.yaml).
+      parameters:
+        - $ref: "#/components/parameters/ReservaId"
+      responses:
+        "200":
+          description: La orden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Orden"
+        "404":
+          $ref: "#/components/responses/NoExiste"
+        "409":
+          $ref: "#/components/responses/Conflicto"
+        "422":
+          $ref: "#/components/responses/DatosInvalidos"
+        "503":
+          $ref: "#/components/responses/NoDisponible"
+
+  /v1/ordenes:
+    get:
+      operationId: listarOrdenes
+      x-servicio: ordenes
+      tags: [Órdenes]
+      summary: Las compras de un usuario del cliente
+      parameters:
+        - name: usuario_externo
+          in: query
+          required: true
+          description: El id del usuario en el sistema del cliente
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Las órdenes, de la más nueva a la más vieja
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrdenesDeUsuario"
+        "422":
+          $ref: "#/components/responses/DatosInvalidos"
+        "503":
+          $ref: "#/components/responses/NoDisponible"
+
+  /v1/ordenes/{orden_id}:
+    get:
+      operationId: verOrden
+      x-servicio: ordenes
+      tags: [Órdenes]
+      summary: Una orden
+      parameters:
+        - $ref: "#/components/parameters/OrdenId"
+      responses:
+        "200":
+          description: La orden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Orden"
+        "404":
+          $ref: "#/components/responses/NoExiste"
+        "422":
+          $ref: "#/components/responses/DatosInvalidos"
+        "503":
+          $ref: "#/components/responses/NoDisponible"
+
+  /checkout/{sesion_id}:
+    get:
+      operationId: abrirCheckout
+      x-servicio: ordenes
+      tags: [Checkout]
+      summary: Nuestra página de compra (forma A)
+      description: |
+        No la llama el sistema del cliente: es la página a la que manda a la persona
+        (`url_checkout` de la sesión). Al terminar, la página ofrece volver a `url_retorno`.
+      parameters:
+        - $ref: "#/components/parameters/SesionId"
+      responses:
+        "200":
+          description: La página de compra
+          content:
+            text/html:
+              schema:
+                type: string
+        "404":
+          description: La sesión no existe (o es de otro cliente)
+          content:
+            text/html:
+              schema:
+                type: string
+        "422":
+          $ref: "#/components/responses/DatosInvalidos"
+
+components:
+  parameters:
+    EventoId:
+      name: evento_id
+      in: path
+      required: true
+      schema:
+        type: integer
+    FuncionId:
+      name: funcion_id
+      in: path
+      required: true
+      schema:
+        type: integer
+    SesionId:
+      name: sesion_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ReservaId:
+      name: reserva_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    OrdenId:
+      name: orden_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+  responses:
+    NoExiste:
+      description: No existe (o es de otro cliente, que para el que pregunta es lo mismo)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Conflicto:
+      description: |
+        No se puede hacer en el estado actual: la butaca ya la tiene otra persona, la
+        reserva venció o ya estaba confirmada o cancelada, o la sesión venció.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    DatosInvalidos:
+      description: El pedido está mal armado (falta un dato, un id no tiene el formato, una butaca no existe...)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NoDisponible:
+      description: Algún servicio o la base no está disponible en este momento. Se puede reintentar.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+  schemas:
+    Error:
+      type: object
+      required: [detail]
+      properties:
+        detail:
+          description: Un texto que explica el error, o la lista de campos con problemas si el pedido está mal armado
+          oneOf:
+            - type: string
+            - type: array
+              items:
+                type: object
+
+    FechaLocal:
+      type: string
+      description: Fecha y hora de la función, en la hora local de la sala y sin zona horaria
+      pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}$"
+      examples: ["2026-12-16T21:00:00"]
+
+    Cartelera:
+      type: object
+      required: [cliente, eventos]
+      properties:
+        cliente:
+          type: string
+          examples: [teatro-avenida]
+        eventos:
+          type: array
+          items:
+            $ref: "#/components/schemas/Evento"
+
+    Evento:
+      type: object
+      required: [id, nombre, descripcion, lugar, funciones]
+      properties:
+        id:
+          type: integer
+        nombre:
+          type: string
+          examples: [Hamlet]
+        descripcion:
+          type: [string, "null"]
+        lugar:
+          type: string
+          examples: [Sala principal]
+        funciones:
+          type: array
+          items:
+            $ref: "#/components/schemas/FuncionDeCartelera"
+
+    FuncionDeCartelera:
+      type: object
+      required: [id, fecha, capacidad]
+      properties:
+        id:
+          type: integer
+        fecha:
+          $ref: "#/components/schemas/FechaLocal"
+        capacidad:
+          type: integer
+          minimum: 0
+          description: Cuántas butacas tiene la sala en total
+
+    NuevaSesion:
+      type: object
+      required: [usuario_externo]
+      properties:
+        usuario_externo:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: El id del usuario en el sistema del cliente
+          examples: [socio-1024]
+        email:
+          type: [string, "null"]
+          maxLength: 200
+          description: A dónde mandamos el mail con las entradas
+        evento_id:
+          type: [integer, "null"]
+          description: Si se manda, el checkout abre directo en ese evento
+        url_retorno:
+          type: [string, "null"]
+          maxLength: 500
+          description: A dónde mandamos a la persona cuando termina. Tiene que empezar con http:// o https://
+
+    SesionCreada:
+      type: object
+      required: [id, vence, url_checkout]
+      properties:
+        id:
+          type: string
+          format: uuid
+        vence:
+          type: string
+          format: date-time
+        url_checkout:
+          type: string
+          format: uri
+          description: Nuestra página de compra para esta sesión (forma A)
+
+    Sesion:
+      type: object
+      required: [id, usuario_externo, email, evento_id, url_retorno, creada, vence, vencida]
+      properties:
+        id:
+          type: string
+          format: uuid
+        usuario_externo:
+          type: string
+        email:
+          type: [string, "null"]
+        evento_id:
+          type: [integer, "null"]
+        url_retorno:
+          type: [string, "null"]
+        creada:
+          type: string
+          format: date-time
+        vence:
+          type: string
+          format: date-time
+        vencida:
+          type: boolean
+
+    FuncionResumen:
+      type: object
+      required: [id, evento_id, evento, lugar, fecha]
+      properties:
+        id:
+          type: integer
+        evento_id:
+          type: integer
+        evento:
+          type: string
+        lugar:
+          type: string
+        fecha:
+          $ref: "#/components/schemas/FechaLocal"
+
+    Butaca:
+      type: object
+      required: [codigo, sector, fila, numero, precio, estado]
+      properties:
+        codigo:
+          type: string
+          description: Sector, fila y número
+          examples: [Platea-C-7]
+        sector:
+          type: string
+        fila:
+          type: string
+        numero:
+          type: integer
+        precio:
+          type: integer
+          minimum: 0
+          description: En pesos, sin centavos
+        estado:
+          type: string
+          enum: [libre, reservada, vendida]
+
+    MapaDeButacas:
+      type: object
+      required: [funcion, butacas]
+      properties:
+        funcion:
+          $ref: "#/components/schemas/FuncionResumen"
+        butacas:
+          type: array
+          items:
+            $ref: "#/components/schemas/Butaca"
+
+    NuevaReserva:
+      type: object
+      required: [sesion_id, funcion_id, butacas]
+      properties:
+        sesion_id:
+          type: string
+          format: uuid
+        funcion_id:
+          type: integer
+        butacas:
+          type: array
+          minItems: 1
+          maxItems: 6
+          items:
+            type: string
+          description: Los códigos de las butacas, por ejemplo Platea-C-7
+
+    Reserva:
+      type: object
+      required: [id, sesion_id, butacas, total, estado, creada, vence, vencida, funcion_id, evento, lugar, fecha]
+      properties:
+        id:
+          type: string
+          format: uuid
+        sesion_id:
+          type: string
+          format: uuid
+        butacas:
+          type: array
+          items:
+            type: string
+        total:
+          type: integer
+          minimum: 0
+        estado:
+          type: string
+          enum: [activa, confirmada, cancelada]
+        creada:
+          type: string
+          format: date-time
+        vence:
+          type: string
+          format: date-time
+        vencida:
+          type: boolean
+          description: true si sigue activa pero ya pasó su hora de vencimiento (las butacas ya no son suyas)
+        funcion_id:
+          type: integer
+        evento:
+          type: string
+        lugar:
+          type: string
+        fecha:
+          $ref: "#/components/schemas/FechaLocal"
+
+    Orden:
+      type: object
+      required: [id, codigo, reserva_id, usuario_externo, email, butacas, total, creada, funcion_id, evento, lugar, fecha]
+      properties:
+        id:
+          type: string
+          format: uuid
+        codigo:
+          type: string
+          description: Código corto de la compra, el que ve la persona
+          examples: [3F2A9C1B]
+        reserva_id:
+          type: string
+          format: uuid
+        usuario_externo:
+          type: string
+        email:
+          type: [string, "null"]
+        butacas:
+          type: array
+          items:
+            type: string
+        total:
+          type: integer
+          minimum: 0
+        creada:
+          type: string
+          format: date-time
+        funcion_id:
+          type: integer
+        evento:
+          type: string
+        lugar:
+          type: string
+        fecha:
+          $ref: "#/components/schemas/FechaLocal"
+
+    OrdenesDeUsuario:
+      type: object
+      required: [cliente, ordenes]
+      properties:
+        cliente:
+          type: string
+        ordenes:
+          type: array
+          items:
+            $ref: "#/components/schemas/Orden"

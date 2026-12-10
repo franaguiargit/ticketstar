@@ -17,9 +17,12 @@ CREATE TABLE IF NOT EXISTS eventos.eventos (
 CREATE TABLE IF NOT EXISTS eventos.funciones (
     id        SERIAL PRIMARY KEY,
     evento_id INT NOT NULL REFERENCES eventos.eventos (id),
-    fecha     TIMESTAMP NOT NULL,
-    capacidad INT NOT NULL CHECK (capacidad > 0)
+    fecha     TIMESTAMP NOT NULL
 );
+
+-- Entrega 4: la capacidad ya no se guarda, se calcula con los sectores de la sala
+-- (antes estaba repetida y podía no coincidir). Para las bases que ya la tenían:
+ALTER TABLE eventos.funciones DROP COLUMN IF EXISTS capacidad;
 
 -- Cómo es la sala de cada evento. Con butacas numeradas, cada sector tiene
 -- tantas filas de tantas butacas. El campo general (sin numerar) todavía no está.
@@ -35,18 +38,18 @@ CREATE TABLE IF NOT EXISTS eventos.sectores (
 CREATE INDEX IF NOT EXISTS eventos_por_cliente ON eventos.eventos (cliente);
 """
 
-# (cliente, nombre, descripción, lugar, capacidad, funciones como (días desde hoy, hora))
+# (cliente, nombre, descripción, lugar, funciones como (días desde hoy, hora))
 EVENTOS_DEMO = [
     ("teatro-avenida", "Hamlet", "La obra de Shakespeare, con la compañía estable del teatro.",
-     "Sala principal", 480, [(7, 21), (8, 21), (14, 20)]),
+     "Sala principal", [(7, 21), (8, 21), (14, 20)]),
     ("teatro-avenida", "La casa de Bernarda Alba", "El drama de García Lorca.",
-     "Sala principal", 480, [(10, 20), (17, 20)]),
+     "Sala principal", [(10, 20), (17, 20)]),
     ("teatro-avenida", "Noche de stand up", "Cuatro comediantes en una misma noche.",
-     "Sala chica", 150, [(5, 22)]),
+     "Sala chica", [(5, 22)]),
     ("club-atletico", "Final del torneo", "Partido final de la primera división local.",
-     "Estadio del club", 8000, [(12, 17)]),
+     "Estadio del club", [(12, 17)]),
     ("club-atletico", "Recital de verano", "Bandas locales en el campo de deportes.",
-     "Campo de deportes", 3000, [(30, 19)]),
+     "Campo de deportes", [(30, 19)]),
 ]
 
 
@@ -55,17 +58,22 @@ SALAS_DEMO = {
     ("teatro-avenida", "Sala principal"): [("Platea", 12, 20, 18000), ("Pullman", 8, 20, 12000),
                                            ("Palcos", 4, 20, 25000)],
     ("teatro-avenida", "Sala chica"): [("Platea", 10, 15, 9000)],
+    # Entrega 4: las salas del club, para el segundo cliente de prueba (forma B)
+    ("club-atletico", "Estadio del club"): [("Platea Norte", 8, 25, 15000), ("Platea Sur", 8, 25, 15000),
+                                            ("Preferencial", 4, 20, 30000)],
+    ("club-atletico", "Campo de deportes"): [("Tribuna", 10, 30, 8000)],
 }
 
 
 def cargar_sectores(conn):
-    """Va aparte de la cartelera porque los sectores se agregaron en la Entrega 3:
-    quien ya tenía la base cargada de antes también los necesita."""
-    if conn.execute("SELECT count(*) AS n FROM eventos.sectores").fetchone()["n"]:
-        return
+    """Va aparte de la cartelera porque los sectores se agregaron después (los del teatro
+    en la Entrega 3 y los del club en la 4): quien ya tenía la base cargada de antes
+    también los necesita. Solo carga los de eventos que todavía no tienen sala."""
+    cargados = 0
     for (cliente, lugar), sectores in SALAS_DEMO.items():
         eventos = conn.execute(
-            "SELECT id FROM eventos.eventos WHERE cliente = %s AND lugar = %s", (cliente, lugar)
+            "SELECT e.id FROM eventos.eventos e WHERE e.cliente = %s AND e.lugar = %s "
+            "AND NOT EXISTS (SELECT 1 FROM eventos.sectores s WHERE s.evento_id = e.id)", (cliente, lugar)
         ).fetchall()
         for evento in eventos:
             for nombre, filas, butacas_por_fila, precio in sectores:
@@ -74,7 +82,9 @@ def cargar_sectores(conn):
                     "VALUES (%s, %s, %s, %s, %s)",
                     (evento["id"], nombre, filas, butacas_por_fila, precio),
                 )
-    print("Sectores de prueba cargados", flush=True)
+            cargados += 1
+    if cargados:
+        print(f"Sectores de prueba cargados ({cargados} eventos)", flush=True)
 
 
 def crear_tablas_y_datos():
@@ -86,7 +96,7 @@ def crear_tablas_y_datos():
         ya_cargado = conn.execute("SELECT count(*) AS n FROM eventos.eventos").fetchone()["n"]
         if not ya_cargado:
             hoy = datetime.now().replace(minute=0, second=0, microsecond=0)
-            for cliente, nombre, descripcion, lugar, capacidad, funciones in EVENTOS_DEMO:
+            for cliente, nombre, descripcion, lugar, funciones in EVENTOS_DEMO:
                 evento_id = conn.execute(
                     "INSERT INTO eventos.eventos (cliente, nombre, descripcion, lugar) "
                     "VALUES (%s, %s, %s, %s) RETURNING id",
@@ -95,8 +105,8 @@ def crear_tablas_y_datos():
                 for dias, hora in funciones:
                     fecha = (hoy + timedelta(days=dias)).replace(hour=hora)
                     conn.execute(
-                        "INSERT INTO eventos.funciones (evento_id, fecha, capacidad) VALUES (%s, %s, %s)",
-                        (evento_id, fecha, capacidad),
+                        "INSERT INTO eventos.funciones (evento_id, fecha) VALUES (%s, %s)",
+                        (evento_id, fecha),
                     )
             print("Cartelera de prueba cargada", flush=True)
 

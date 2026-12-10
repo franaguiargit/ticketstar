@@ -6,6 +6,10 @@ usuarios, la reserva de butacas, la confirmación y nuestra página de checkout.
 Habla con los otros servicios de dos formas:
 - síncrona: le pide por REST a eventos cómo es la sala de una función (cartelera.py)
 - asíncrona: deja en RabbitMQ el aviso de cada orden confirmada (mensajes.py)
+
+Lo que recibe y devuelve cada ruta está en contratos/api-clientes.v1.yaml, y el
+aviso que publica en contratos/mensajes.v1.yaml. A eventos lo encuentra por
+Consul (consul.py), y también se anota ahí para que el gateway lo encuentre.
 """
 import os
 import socket
@@ -18,7 +22,7 @@ from fastapi import FastAPI, Header, HTTPException, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from . import mensajes, reservas
+from . import consul, mensajes, reservas
 from .base import conectar, crear_tablas, esperar_base
 from .cartelera import CarteleraNoDisponible
 from .checkout import NOMBRES, pagina_checkout
@@ -39,11 +43,13 @@ async def lifespan(app):
     detener = mensajes.arrancar_publicador()
     if reservas.SIN_CONTROL:
         print("OJO: RESERVA_SIN_CONTROL=1, la reserva NO está protegida (solo para la demo)", flush=True)
+    registro = consul.mantener_registro("ordenes")
     yield
+    registro.parar()
     detener.set()
 
 
-app = FastAPI(title="TicketStar - ordenes", version="0.3.0", lifespan=lifespan)
+app = FastAPI(title="TicketStar - ordenes", version="0.4.0", lifespan=lifespan)
 
 
 @app.middleware("http")

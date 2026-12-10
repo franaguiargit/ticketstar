@@ -1,0 +1,158 @@
+openapi: 3.1.0
+info:
+  title: TicketStar - rutas internas entre servicios
+  version: 1.0.0
+  description: |
+    Las rutas que nuestros servicios se llaman entre ellos por la red interna, sin pasar
+    por el gateway. El gateway no las publica: desde afuera dan 404.
+
+    Nadie tiene anotada la dirección de otro servicio. Cada instancia se anota en Consul
+    cuando arranca y Consul da las direcciones de las que están sanas (ver
+    `contratos/README.md`). Por eso el servidor de abajo no tiene una dirección fija.
+
+    `GET /salud` es parte del contrato con Consul: es lo que Consul consulta cada 5
+    segundos para saber si una instancia está viva. Todo servicio que se anota en
+    Consul la tiene que tener.
+servers:
+  - url: http://{direccion}:{puerto}
+    description: La dirección de una instancia, tal como la devuelve Consul
+    variables:
+      direccion:
+        default: eventos.service.consul
+      puerto:
+        default: "8000"
+
+paths:
+  /interno/funciones/{funcion_id}:
+    get:
+      operationId: verFuncionConSala
+      x-servicio: eventos
+      summary: Una función con cómo es su sala
+      description: |
+        La usa órdenes la primera vez que le piden una función, para armar sus butacas
+        (una por cada fila y número de cada sector). Después ya no la vuelve a pedir.
+      parameters:
+        - name: funcion_id
+          in: path
+          required: true
+          schema:
+            type: integer
+        - name: X-Cliente
+          in: header
+          required: true
+          description: El cliente que hizo el pedido original (órdenes lo recibe del gateway y lo pasa)
+          schema:
+            type: string
+      responses:
+        "200":
+          description: La función y los sectores de su sala
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FuncionConSala"
+        "400":
+          description: Falta el header X-Cliente
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: La función no existe o es de otro cliente
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: La base no está disponible
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /salud:
+    get:
+      operationId: verSalud
+      x-servicio: [eventos, ordenes]
+      summary: Si la instancia está viva (la consulta Consul)
+      description: |
+        Contesta 200 mientras el proceso esté vivo, aunque la base no ande (eso lo dice
+        el campo `base`). Si no contesta en 2 segundos, Consul la marca como caída.
+      responses:
+        "200":
+          description: La instancia está viva
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Salud"
+
+components:
+  schemas:
+    Error:
+      type: object
+      required: [detail]
+      properties:
+        detail:
+          type: string
+
+    FuncionConSala:
+      type: object
+      required: [id, fecha, capacidad, evento_id, evento, lugar, sectores]
+      properties:
+        id:
+          type: integer
+        fecha:
+          type: string
+          description: Hora local de la sala, sin zona horaria
+          pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}$"
+        capacidad:
+          type: integer
+          minimum: 0
+        evento_id:
+          type: integer
+        evento:
+          type: string
+        lugar:
+          type: string
+        sectores:
+          type: array
+          items:
+            $ref: "#/components/schemas/Sector"
+
+    Sector:
+      type: object
+      required: [nombre, filas, butacas_por_fila, precio]
+      properties:
+        nombre:
+          type: string
+          examples: [Platea]
+        filas:
+          type: integer
+          minimum: 1
+          description: Las filas se nombran A, B, C... (o 1, 2, 3... si son más de 26)
+        butacas_por_fila:
+          type: integer
+          minimum: 1
+        precio:
+          type: integer
+          minimum: 0
+
+    Salud:
+      type: object
+      required: [servicio, estado, base, instancia]
+      properties:
+        servicio:
+          type: string
+          enum: [eventos, ordenes]
+        estado:
+          type: string
+          enum: [ok]
+        base:
+          type: string
+          enum: [ok, sin conexion]
+        instancia:
+          type: string
+          description: Qué instancia contestó (sirve para ver cómo se reparten los pedidos)
+        cola:
+          type: string
+          description: Solo en órdenes, cómo está la conexión con RabbitMQ
+          enum: [conectando, ok, sin nadie escuchando, sin conexion]

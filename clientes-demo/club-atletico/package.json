@@ -1,0 +1,13 @@
+{
+  "name": "club-atletico",
+  "version": "0.4.0",
+  "private": true,
+  "description": "Sitio de prueba de un cliente de TicketStar (forma B: solo API, el club arma su propia pantalla)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
