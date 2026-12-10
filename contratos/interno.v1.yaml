@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: TicketStar - rutas internas entre servicios
-  version: 1.0.0
+  version: 1.1.0
   description: |
     Las rutas que nuestros servicios se llaman entre ellos por la red interna, sin pasar
     por el gateway. El gateway no las publica: desde afuera dan 404.
@@ -13,8 +13,11 @@ info:
     `GET /salud` es parte del contrato con Consul: es lo que Consul consulta cada 5
     segundos para saber si una instancia está viva. Todo servicio que se anota en
     Consul la tiene que tener.
+
+    Desde la 1.1.0 (Entrega 5) todo va por HTTPS: cada servicio tiene un certificado de
+    nuestra CA para `<servicio>.service.consul`, y quien llama lo verifica con ese nombre.
 servers:
-  - url: http://{direccion}:{puerto}
+  - url: https://{direccion}:{puerto}
     description: La dirección de una instancia, tal como la devuelve Consul
     variables:
       direccion:
@@ -69,10 +72,146 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
+  /interno/autorizar:
+    get:
+      operationId: autorizarPedido
+      x-servicio: acceso
+      summary: Si un pedido a la API puede pasar (lo pregunta el gateway con auth_request)
+      description: |
+        El gateway lo llama antes de pasar cada pedido a /v1. Los datos del pedido van en
+        headers (la subconsulta del gateway no lleva cuerpo). Se acepta cualquier método
+        HTTP: el que importa es el de X-Metodo.
+      parameters:
+        - {name: X-Cliente, in: header, required: true, schema: {type: string}}
+        - {name: X-Metodo, in: header, required: true, schema: {type: string}}
+        - {name: X-Ruta, in: header, required: true, schema: {type: string}}
+        - {name: Authorization, in: header, required: false, schema: {type: string}}
+      responses:
+        "204":
+          description: Puede pasar. X-Credencial dice qué es (sistema o checkout:<sesion>)
+          headers:
+            X-Credencial:
+              schema: {type: string, examples: [sistema]}
+        "401":
+          description: Sin credencial o no válida. X-Motivo da el código corto.
+          headers:
+            X-Motivo:
+              schema: {type: string, enum: [falta-credencial, clave-invalida, token-invalido]}
+        "403":
+          description: Credencial de otro cliente o el checkout pidiendo algo que no le corresponde
+          headers:
+            X-Motivo:
+              schema: {type: string, enum: [otro-cliente, no-permitido]}
+
+  /interno/tokens/checkout:
+    post:
+      operationId: firmarTokenCheckout
+      x-servicio: acceso
+      summary: El token para que nuestro checkout llame a la API (lo pide órdenes)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [cliente, sesion_id, vence]
+              properties:
+                cliente: {type: string}
+                sesion_id: {type: string, format: uuid}
+                vence: {type: string, format: date-time}
+      responses:
+        "200":
+          description: El token (JWT, vale hasta que vence la sesión)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token]
+                properties:
+                  token: {type: string}
+        "422":
+          description: El pedido está mal armado
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /interno/entradas/{entrada_id}:
+    get:
+      operationId: verEstadoEntrada
+      x-servicio: ordenes
+      summary: Si una entrada sigue valiendo (lo pregunta la puerta)
+      parameters:
+        - {name: entrada_id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Cliente, in: header, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: El estado de la entrada
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, estado]
+                properties:
+                  id: {type: string, format: uuid}
+                  estado: {type: string, enum: [valida, anulada]}
+        "404":
+          description: No existe (o es de otro cliente)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: El id no tiene el formato
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /interno/ventas:
+    get:
+      operationId: verVentas
+      x-servicio: ordenes
+      summary: Cómo viene la venta de cada función (para el panel del cliente)
+      parameters:
+        - {name: cliente, in: query, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: Las funciones con lo vendido y las últimas compras
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [funciones, ordenes]
+                properties:
+                  funciones:
+                    type: array
+                    items:
+                      type: object
+                      required: [funcion_id, evento, lugar, fecha, vendidas, reservadas, libres, recaudado]
+                      properties:
+                        funcion_id: {type: integer}
+                        evento: {type: string}
+                        lugar: {type: string}
+                        fecha: {type: string}
+                        vendidas: {type: integer}
+                        reservadas: {type: integer}
+                        libres: {type: integer}
+                        recaudado: {type: integer}
+                  ordenes:
+                    type: array
+                    items: {type: object}
+        "422":
+          description: Falta el cliente
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
   /salud:
     get:
       operationId: verSalud
-      x-servicio: [eventos, ordenes]
+      x-servicio: [eventos, ordenes, acceso]
       summary: Si la instancia está viva (la consulta Consul)
       description: |
         Contesta 200 mientras el proceso esté vivo, aunque la base no ande (eso lo dice
@@ -142,7 +281,7 @@ components:
       properties:
         servicio:
           type: string
-          enum: [eventos, ordenes]
+          enum: [eventos, ordenes, acceso]
         estado:
           type: string
           enum: [ok]

@@ -1,26 +1,79 @@
 # TicketStar: todo nuestro sistema corriendo en contenedores separados.
 #
-#   docker compose up -d --build     levanta todo
+#   docker compose up -d --build     levanta todo (la primera vez crea los certificados)
 #   docker compose ps                muestra qué está corriendo
-#   docker compose stop eventos      apaga un solo servicio (el resto sigue)
-#   docker compose up -d --scale ordenes=2   dos instancias de órdenes (se anotan solas en Consul)
+#   docker compose kill ordenes-1    tira una pieza de golpe (el resto sigue; ver pruebas/test_fallas.py)
+#   docker compose start ordenes-1   la vuelve a prender
 #
-# El sitio de prueba del cliente NO está acá: corre en su propio compose
-# (clientes-demo/teatro-avenida), como si fuera el sistema de otra empresa.
+# Desde la Entrega 5 todo va cifrado (TLS) con una CA propia de desarrollo
+# (seguridad/certificados.py), y cada contenedor ve solo sus claves
+# (seguridad/certs/<nombre>). Hay dos de cada cosa importante: 2 órdenes, 2 acceso,
+# 2 nodos de Postgres (primario y réplica) y 3 servidores de Consul.
+#
+# Los sitios de prueba de los clientes NO están acá: corren en su propio compose
+# (clientes-demo/...), como si fueran el sistema de otra empresa.
 
 name: ticketstar
 
+# Lo que comparten las instancias de los servicios Python
+x-servicio: &servicio
+  restart: unless-stopped
+  networks:
+    - interna
+  depends_on:
+    certificados:
+      condition: service_completed_successfully
+    postgres-1:
+      condition: service_started
+    postgres-2:
+      condition: service_started
+
+x-entorno: &entorno
+  # Los dos nodos: libpq se queda con el que acepta escrituras (el primario)
+  DATABASE_URL: "postgresql://ticketstar:ticketstar@postgres-1:5432,postgres-2:5432/ticketstar?target_session_attrs=read-write&sslmode=verify-full&sslrootcert=/certs/ca.crt"
+  CONSUL_URL: "https://consul-1:8501,https://consul-2:8501,https://consul-3:8501"
+  CERTS: /certs
+
+x-nodo-postgres: &nodo-postgres
+  build: ./bases/postgres
+  restart: unless-stopped
+  networks:
+    - interna
+  depends_on:
+    certificados:
+      condition: service_completed_successfully
+
+x-consul: &consul
+  image: hashicorp/consul:2.1
+  restart: unless-stopped
+  depends_on:
+    certificados:
+      condition: service_completed_successfully
+
 services:
-  # Lo único que se ve desde afuera. Resuelve el cliente por el subdominio.
+  # Corre una vez al principio: crea la CA de desarrollo, los certificados y las claves
+  # (si ya existen, no los toca) y le arma a cada contenedor su carpeta.
+  certificados:
+    image: python:3.12-slim
+    command: sh -c "pip install -q --disable-pip-version-check --root-user-action=ignore cryptography==51.0.1 && python /seguridad/certificados.py /seguridad/certs"
+    volumes:
+      - ./seguridad:/seguridad
+
+  # Lo único que se ve desde afuera. Resuelve el cliente por el subdominio y pide a acceso
+  # que revise la credencial de cada pedido antes de pasarlo.
   gateway:
     image: nginx:1.28-alpine
     ports:
-      - "${PUERTO_GATEWAY:-80}:80"
+      - "${PUERTO_GATEWAY:-443}:443"
+      - "${PUERTO_GATEWAY_HTTP:-80}:80"
     volumes:
       - ./gateway/nginx.conf:/etc/nginx/nginx.conf:ro
-    # Busca a los servicios en el DNS de Consul, así que Consul tiene que estar antes
+      - ./seguridad/certs/gateway:/certs:ro
     depends_on:
-      - consul
+      certificados:
+        condition: service_completed_successfully
+      consul-1:
+        condition: service_started
     networks:
       interna: {}
       publica:
@@ -32,124 +85,188 @@ services:
 
   # Cartelera de cada cliente: eventos, funciones y cómo es cada sala.
   eventos:
-    build: ./servicios/eventos
+    <<: *servicio
+    build:
+      context: ./servicios
+      dockerfile: eventos/Dockerfile
     environment:
-      DATABASE_URL: postgresql://ticketstar:ticketstar@postgres:5432/ticketstar
-      CONSUL_URL: http://consul:8500
-    depends_on:
-      postgres:
-        condition: service_healthy
-    networks:
-      - interna
-    restart: unless-stopped
+      <<: *entorno
+      INSTANCIA: eventos-1
+    volumes:
+      - ./seguridad/certs/eventos:/certs:ro
 
-  # La compra: sesiones, reserva de butacas, órdenes y checkout.
-  # Le pregunta a eventos por REST (lo encuentra por Consul) y deja avisos en RabbitMQ.
-  ordenes:
-    build: ./servicios/ordenes
-    environment:
-      DATABASE_URL: postgresql://ticketstar:ticketstar@postgres:5432/ticketstar
-      URL_PUBLICA: "http://{cliente}.ticketstar.localhost:${PUERTO_GATEWAY:-80}"
-      CONSUL_URL: http://consul:8500
-      RABBITMQ_URL: amqp://ticketstar:ticketstar@rabbitmq:5672/
+  # La compra: sesiones, reservas, órdenes, entradas con QR y checkout. Dos instancias.
+  ordenes-1: &ordenes
+    <<: *servicio
+    build:
+      context: ./servicios
+      dockerfile: ordenes/Dockerfile
+    environment: &entorno-ordenes
+      <<: *entorno
+      INSTANCIA: ordenes-1
+      URL_PUBLICA: "https://{cliente}.ticketstar.localhost:${PUERTO_GATEWAY:-443}"
+      RABBITMQ_URL: amqps://ticketstar:ticketstar@rabbitmq:5671/
       # Cuánto dura una reserva sin pagar antes de soltar las butacas (10 minutos)
       SEGUNDOS_RESERVA: "${SEGUNDOS_RESERVA:-600}"
       # Solo para la demo de concurrencia (ver pruebas/README.md). Normalmente en 0.
       RESERVA_SIN_CONTROL: "${RESERVA_SIN_CONTROL:-0}"
-    depends_on:
-      postgres:
-        condition: service_healthy
-    networks:
-      - interna
-    restart: unless-stopped
-
-  # Escucha la cola y manda los mails. No tiene API ni puertos.
-  notificaciones:
-    build: ./servicios/notificaciones
+    volumes:
+      - ./seguridad/certs/ordenes:/certs:ro
+  ordenes-2:
+    <<: *ordenes
     environment:
-      DATABASE_URL: postgresql://ticketstar:ticketstar@postgres:5432/ticketstar
-      RABBITMQ_URL: amqp://ticketstar:ticketstar@rabbitmq:5672/
+      <<: *entorno-ordenes
+      INSTANCIA: ordenes-2
+
+  # Credenciales: claves de la API de los clientes, tokens del checkout, usuarios del
+  # personal (panel) y validación de las entradas en la puerta. Dos instancias.
+  acceso-1: &acceso
+    <<: *servicio
+    build:
+      context: ./servicios
+      dockerfile: acceso/Dockerfile
+    environment:
+      <<: *entorno
+      INSTANCIA: acceso-1
+    volumes:
+      - ./seguridad/certs/acceso:/certs:ro
+  acceso-2:
+    <<: *acceso
+    environment:
+      <<: *entorno
+      INSTANCIA: acceso-2
+
+  # Escucha la cola y manda los mails (con el QR de cada entrada). No tiene API ni puertos.
+  notificaciones:
+    <<: *servicio
+    build:
+      context: ./servicios
+      dockerfile: notificaciones/Dockerfile
+    environment:
+      <<: *entorno
+      RABBITMQ_URL: amqps://ticketstar:ticketstar@rabbitmq:5671/
       SMTP_HOST: mail
       SMTP_PORT: "1025"
-    depends_on:
-      postgres:
-        condition: service_healthy
-    networks:
-      - interna
-    restart: unless-stopped
-
-  # Registro de servicios (Entrega 4). Cada instancia de eventos y de órdenes se
-  # anota sola cuando arranca, y Consul la saca si deja de contestar /salud.
-  # El gateway lo consulta por DNS (puerto 8600) y órdenes por su API (8500).
-  # Corre en modo dev: un solo nodo y todo en memoria; si se reinicia, los
-  # servicios se vuelven a anotar solos. La pantalla de Consul queda en
-  # http://localhost:8500, solo en esta máquina, para mirar.
-  consul:
-    image: hashicorp/consul:2.1
-    command: agent -dev -node=consul -client=0.0.0.0 -log-level=warn
-    ports:
-      - "127.0.0.1:8500:8500"
-    healthcheck:
-      test: ["CMD", "consul", "members"]
-      interval: 3s
-      timeout: 3s
-      retries: 20
-    networks:
-      - interna
-    restart: unless-stopped
-
-  postgres:
-    image: postgres:17-alpine
-    environment:
-      POSTGRES_USER: ticketstar
-      POSTGRES_PASSWORD: ticketstar
-      POSTGRES_DB: ticketstar
     volumes:
-      - datos-postgres:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ticketstar -d ticketstar"]
-      interval: 3s
-      timeout: 3s
-      retries: 20
-    networks:
-      - interna
-    restart: unless-stopped
+      - ./seguridad/certs/notificaciones:/certs:ro
 
-  # La cola de mensajes entre nuestros servicios. El puerto 15672 es la consola
-  # web para mirar las colas (usuario y clave: ticketstar). Solo se abre en esta
-  # máquina (127.0.0.1) y no es una entrada al sistema.
+  # Registro de servicios: 3 servidores con Raft. Si se cae uno, los otros dos siguen
+  # (y eligen líder nuevo si el caído era el líder). Tienen IP fija porque el gateway los
+  # usa como DNS: si uno está apagado, su nombre no resolvería y nginx no arrancaría.
+  # La API (HTTPS) se abre solo en esta máquina, para las pruebas y para mirar. La imagen
+  # ya carga todo lo que hay en /consul/config (ahí va servidor.hcl).
+  consul-1:
+    <<: *consul
+    command: agent -config-file=/certs/consul-gossip.hcl -node=consul-1 -bind=172.28.0.11 -retry-join=172.28.0.12 -retry-join=172.28.0.13
+    volumes:
+      - ./bases/consul/servidor.hcl:/consul/config/servidor.hcl:ro
+      - ./seguridad/certs/consul:/certs:ro
+      - datos-consul-1:/consul/data
+    ports:
+      - "127.0.0.1:8501:8501"
+    networks:
+      interna:
+        ipv4_address: 172.28.0.11
+  consul-2:
+    <<: *consul
+    command: agent -config-file=/certs/consul-gossip.hcl -node=consul-2 -bind=172.28.0.12 -retry-join=172.28.0.11 -retry-join=172.28.0.13
+    volumes:
+      - ./bases/consul/servidor.hcl:/consul/config/servidor.hcl:ro
+      - ./seguridad/certs/consul:/certs:ro
+      - datos-consul-2:/consul/data
+    ports:
+      - "127.0.0.1:8502:8501"
+    networks:
+      interna:
+        ipv4_address: 172.28.0.12
+  consul-3:
+    <<: *consul
+    command: agent -config-file=/certs/consul-gossip.hcl -node=consul-3 -bind=172.28.0.13 -retry-join=172.28.0.11 -retry-join=172.28.0.12
+    volumes:
+      - ./bases/consul/servidor.hcl:/consul/config/servidor.hcl:ro
+      - ./seguridad/certs/consul:/certs:ro
+      - datos-consul-3:/consul/data
+    ports:
+      - "127.0.0.1:8503:8501"
+    networks:
+      interna:
+        ipv4_address: 172.28.0.13
+
+  # Dos nodos de Postgres. nodo.py decide cuál es el primario (candado en Consul) y el
+  # otro queda como réplica sincrónica; si se cae el primario, la réplica toma su lugar.
+  postgres-1:
+    <<: *nodo-postgres
+    environment:
+      NODO: postgres-1
+      OTRO_NODO: postgres-2
+      CONSUL_URL: "https://consul-1:8501,https://consul-2:8501,https://consul-3:8501"
+    volumes:
+      - ./seguridad/certs/postgres:/certs:ro
+      - datos-postgres-1:/var/lib/postgresql/data
+  postgres-2:
+    <<: *nodo-postgres
+    environment:
+      NODO: postgres-2
+      OTRO_NODO: postgres-1
+      CONSUL_URL: "https://consul-1:8501,https://consul-2:8501,https://consul-3:8501"
+    volumes:
+      - ./seguridad/certs/postgres:/certs:ro
+      - datos-postgres-2:/var/lib/postgresql/data
+
+  # La cola de mensajes entre nuestros servicios, solo con TLS (5671). La consola web
+  # (15672, usuario y clave: ticketstar) se abre solo en esta máquina, para mirar.
   rabbitmq:
     image: rabbitmq:4.3-management-alpine
     hostname: rabbitmq
-    environment:
-      RABBITMQ_DEFAULT_USER: ticketstar
-      RABBITMQ_DEFAULT_PASS: ticketstar
     ports:
       - "127.0.0.1:15672:15672"
     volumes:
+      - ./bases/rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/20-ticketstar.conf:ro
+      - ./seguridad/certs/rabbitmq:/certs:ro
       - datos-rabbitmq:/var/lib/rabbitmq
+    depends_on:
+      certificados:
+        condition: service_completed_successfully
     networks:
       - interna
     restart: unless-stopped
 
-  # Casilla de mail de prueba (Mailpit). Hace de "servidor de mail de afuera":
-  # recibe lo que manda notificaciones y lo muestra en http://localhost:8025.
-  # No es parte de nuestro sistema, en producción iría un servidor de mail real.
+  # Casilla de mail de prueba (Mailpit). Hace de "servidor de mail de afuera" y exige
+  # STARTTLS. Lo que llega se ve en http://localhost:8025. En producción iría uno real.
   mail:
     image: axllent/mailpit:v1.31
+    environment:
+      MP_SMTP_TLS_CERT: /certs/mail.crt
+      MP_SMTP_TLS_KEY: /certs/mail.key
+      MP_SMTP_REQUIRE_STARTTLS: "true"
     ports:
       - "127.0.0.1:8025:8025"
+    volumes:
+      - ./seguridad/certs/mail:/certs:ro
+    depends_on:
+      certificados:
+        condition: service_completed_successfully
     networks:
       - interna
     restart: unless-stopped
 
 networks:
   # Red privada: acá se hablan nuestros servicios. Desde afuera no se ve.
-  interna: {}
+  interna:
+    ipam:
+      config:
+        # Las IP 172.28.0.11-13 son de Consul; las que Docker reparte solas salen de 172.28.1.x,
+        # así nunca le toca a otro contenedor una de las de Consul
+        - subnet: 172.28.0.0/16
+          ip_range: 172.28.1.0/24
   # Red "pública": la usan los sistemas de los clientes para llegar al gateway.
   publica:
     name: ticketstar-publica
 
 volumes:
-  datos-postgres: {}
+  datos-postgres-1: {}
+  datos-postgres-2: {}
   datos-rabbitmq: {}
+  datos-consul-1: {}
+  datos-consul-2: {}
+  datos-consul-3: {}

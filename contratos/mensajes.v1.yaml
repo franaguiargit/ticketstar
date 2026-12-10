@@ -1,7 +1,7 @@
 asyncapi: 3.0.0
 info:
   title: TicketStar - avisos entre servicios (RabbitMQ)
-  version: 1.0.0
+  version: 1.1.0
   description: |
     Los avisos que nuestros servicios se mandan por RabbitMQ (el canal asíncrono de la
     Entrega 3). Es el contrato entre el que publica y el que escucha: ninguno de los dos
@@ -90,6 +90,13 @@ components:
             fecha: "2026-12-14T22:00:00"
             butacas: [Platea-A-1, Platea-A-2]
             total: 18000
+            entradas:
+              - id: 7d1c2a0e-3b7f-4c1e-9a55-2f0d6c8b1e01
+                butaca: Platea-A-1
+                codigo: TS1.eyJlIjoiN2QxYyJ9.ZmlybWE
+              - id: 9a0b4c2d-1e6f-4a7b-8c3d-5e2f1a0b9c02
+                butaca: Platea-A-2
+                codigo: TS1.eyJlIjoiOWEwYiJ9.ZmlybWE
 
   schemas:
     OrdenConfirmada:
@@ -129,3 +136,19 @@ components:
         total:
           type: integer
           minimum: 0
+        entradas:
+          type: array
+          description: |
+            Desde la 1.1.0 (Entrega 5): una entrada por butaca, con el texto firmado que va en
+            el QR. Es opcional para no romper con avisos viejos que puedan quedar en la cola.
+          items:
+            type: object
+            required: [id, butaca, codigo]
+            properties:
+              id:
+                type: string
+                format: uuid
+              butaca:
+                type: string
+              codigo:
+                type: string

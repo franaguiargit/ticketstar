@@ -11,6 +11,11 @@ Acá están las pruebas que corremos contra el sistema levantado (ver el [README
 | `test_contratos.py` | Que cada respuesta de la API cumpla el contrato (`contratos/api-clientes.v1.yaml`): códigos de estado, campos y tipos. Al final revisa que se haya probado cada operación del contrato. | pytest y Playwright |
 | `test_club.py` | La compra por la forma B en el sitio del Club Atlético, sin pasar nunca por TicketStar. | pytest y Playwright |
 | `test_descubrimiento.py` | Que los servicios estén anotados en Consul y que el gateway reparta entre las instancias sanas que da Consul. | pytest y Playwright |
+| `test_tls.py` | Que todo vaya cifrado: el certificado del gateway, que el 80 redirija, que los servicios, Postgres, RabbitMQ y el mail no acepten conexiones sin cifrar, y que un servicio falso anotado en Consul no reciba pedidos. | pytest (algunas, solo en el entorno sin Docker) |
+| `test_autorizacion.py` | Lo que puede cada credencial: el token del checkout solo sirve para su compra, los tokens modificados no pasan y una clave revocada deja de andar. | pytest y Playwright |
+| `test_panel.py` | El panel del personal: login, roles, bloqueo por intentos, límite del gateway, cookies falsificadas, CSRF y XSS. | pytest y Playwright |
+| `test_puerta.py` | Las entradas con QR: de la compra a la puerta, la entrada usada dos veces (o en tres puertas a la vez), QR modificados o de otro cliente. | pytest y Playwright |
+| `test_fallas.py` | Qué pasa cuando se cae cada pieza: una instancia, el Postgres primario o la réplica, el líder de Consul, RabbitMQ. Tira y prende contenedores con `docker compose kill/start`. Tarda unos 2 minutos. | pytest y Docker (se pueden saltear con `-m "not fallas"`) |
 
 ## El caso de concurrencia
 
@@ -28,16 +33,16 @@ Ronda 1: butaca Pullman-G-16  reservas hechas: 1   rechazos (409): 19  OK   (sal
 RESULTADO: BIEN. En las 6 rondas cada butaca quedó para un solo pedido.
 ```
 
-Opciones: `--pedidos 50` para largar más pedidos por ronda, `--rondas 10` para probar más butacas y `--gateway http://127.0.0.1:8080` si el gateway no está en el puerto 80.
+Opciones: `--pedidos 50` para largar más pedidos por ronda, `--rondas 10` para probar más butacas y `--gateway https://127.0.0.1:8443` si el gateway no está en el puerto 443.
 
-Si se levanta más de una instancia de órdenes (`docker compose up -d --scale ordenes=2`), al final el script muestra cuántos pedidos atendió cada una.
+Como hay dos instancias de órdenes (`ordenes-1` y `ordenes-2`), al final el script muestra cuántos pedidos atendió cada una.
 
 ### Ver el problema sin el arreglo
 
 Para mostrar que el problema existe de verdad, órdenes tiene guardada la versión ingenua de la reserva (primero mira si la butaca está libre y después la marca). Se prende con una variable:
 
 1. En el archivo `.env` de la raíz (si no existe, copiar `.env.example`), poner `RESERVA_SIN_CONTROL=1`.
-2. Aplicar el cambio: `docker compose up -d ordenes`
+2. Aplicar el cambio: `docker compose up -d ordenes-1 ordenes-2`
 3. Correr el script de nuevo. No falla en todas las rondas, porque depende de cómo se crucen los pedidos, pero en varias aparece más de una reserva para la misma butaca:
 
    ```
@@ -52,7 +57,7 @@ Las dos versiones están una al lado de la otra en [`servicios/ordenes/app/reser
 
 ## Las pruebas de navegador y de contrato
 
-Usan [Playwright](https://playwright.dev/python/), que maneja un navegador de verdad (y también lo usamos para los pedidos a la API). Hay que tener levantados TicketStar y los sitios del teatro y del club.
+Usan [Playwright](https://playwright.dev/python/), que maneja un navegador de verdad (y también lo usamos para los pedidos a la API). Hay que tener levantados TicketStar y los sitios del teatro y del club. Van por HTTPS confiando en nuestra CA (`seguridad/certs/ca.crt`, que crea el compose la primera vez) y con las claves de la API y los usuarios de la demo (están en `ayuda.py`).
 
 ```bash
 pip install -r pruebas/requirements.txt
@@ -62,13 +67,19 @@ pytest pruebas
 
 Si no se quiere bajar un navegador, se puede usar el Chrome o el Edge que ya esté instalado: `pytest pruebas --browser-channel chrome` (o `msedge`). Con `--headed` se ve el navegador mientras corre.
 
-Si el gateway no está en el puerto 80, avisarle con la misma variable que usa el compose:
+Si el gateway no está en el puerto 443, avisarle con la misma variable que usa el compose:
 
 ```bash
-PUERTO_GATEWAY=8080 pytest pruebas          # en PowerShell: $env:PUERTO_GATEWAY=8080; pytest pruebas
+PUERTO_GATEWAY=8443 pytest pruebas          # en PowerShell: $env:PUERTO_GATEWAY=8443; pytest pruebas
 ```
 
-Las pruebas compran entradas de verdad en la base de prueba. Para volver a tener las salas vacías: `docker compose down -v` y levantar de nuevo.
+Para que las pruebas encuentren los 3 servidores de Consul (las de fallas tiran uno):
+
+```bash
+CONSUL_URL=https://127.0.0.1:8501,https://127.0.0.1:8502,https://127.0.0.1:8503 pytest pruebas
+```
+
+Las pruebas compran entradas de verdad en la base de prueba. Para volver a tener las salas vacías: `docker compose down -v` y levantar de nuevo. Sin Docker usamos un entorno portable con los mismos programas (`_herramientas/entorno-local`, fuera del repo) y `TICKETSTAR_ENTORNO=local`.
 
 Para correr solo las de contrato: `pytest pruebas/test_contratos.py`. La otra mitad de la verificación de los contratos no necesita nada levantado: `python contratos/verificar.py` (ver [contratos/README.md](../contratos/README.md)).
 
@@ -77,14 +88,14 @@ Para correr solo las de contrato: `pytest pruebas/test_contratos.py`. La otra mi
 Una reserva sin pagar dura 10 minutos, así que esa prueba normalmente se saltea. Para correrla hay que levantar órdenes con una reserva corta y avisarle lo mismo a pytest:
 
 ```bash
-# en .env: SEGUNDOS_RESERVA=3   y después   docker compose up -d ordenes
+# en .env: SEGUNDOS_RESERVA=3   y después   docker compose up -d ordenes-1 ordenes-2
 SEGUNDOS_RESERVA=3 pytest pruebas -k vence
 ```
 
 ## Probar el canal asíncrono a mano
 
 1. Apagar el servicio de notificaciones: `docker compose stop notificaciones`
-2. Hacer una compra desde <http://localhost:3001>. Se confirma igual, porque órdenes no espera a nadie.
+2. Hacer una compra desde <https://localhost:3001>. Se confirma igual, porque órdenes no espera a nadie.
 3. Ver el aviso esperando en la cola, en <http://localhost:15672> (usuario y clave `ticketstar`), o con:
 
    ```bash

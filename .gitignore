@@ -11,3 +11,4 @@ node_modules/
 ~$*.pptx
 .pytest_cache/
 test-results/
+seguridad/certs/

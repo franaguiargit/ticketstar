@@ -45,7 +45,7 @@ def test_la_capacidad_sale_de_la_sala(teatro):
 def test_sesiones(teatro):
     completa = API.validar("POST", "/v1/sesiones", teatro.post("/v1/sesiones", {
         "usuario_externo": "socio-contrato", "email": "contrato@example.com", "evento_id": 1,
-        "url_retorno": "http://localhost:3001/mis-entradas"}))
+        "url_retorno": "https://localhost:3001/mis-entradas"}))
     assert completa["url_checkout"].endswith(f"/checkout/{completa['id']}")
     API.validar("POST", "/v1/sesiones", teatro.post("/v1/sesiones", {"usuario_externo": "solo-el-id"}))
     API.validar("POST", "/v1/sesiones", teatro.post("/v1/sesiones", {"email": "sin-usuario@example.com"}))  # 422
@@ -112,12 +112,39 @@ def test_checkout(teatro):
     API.validar("GET", "/checkout/{sesion_id}", teatro.get(f"/checkout/{NO_EXISTE}"))  # 404
 
 
+# --------------------------------------------------------------------------- credenciales (Entrega 5)
+def test_sin_credencial_o_con_la_de_otro_cliente(teatro, club):
+    """Cada operación de /v1: sin credencial da 401 y con la clave de otro cliente da 403,
+    y las dos respuestas cumplen el contrato (cuerpo de error y WWW-Authenticate)."""
+    rutas = {
+        ("GET", "/v1/eventos"): "/v1/eventos",
+        ("GET", "/v1/eventos/{evento_id}"): "/v1/eventos/1",
+        ("POST", "/v1/sesiones"): "/v1/sesiones",
+        ("GET", "/v1/sesiones/{sesion_id}"): f"/v1/sesiones/{NO_EXISTE}",
+        ("GET", "/v1/funciones/{funcion_id}/butacas"): "/v1/funciones/1/butacas",
+        ("POST", "/v1/reservas"): "/v1/reservas",
+        ("GET", "/v1/reservas/{reserva_id}"): f"/v1/reservas/{NO_EXISTE}",
+        ("DELETE", "/v1/reservas/{reserva_id}"): f"/v1/reservas/{NO_EXISTE}",
+        ("POST", "/v1/reservas/{reserva_id}/confirmar"): f"/v1/reservas/{NO_EXISTE}/confirmar",
+        ("GET", "/v1/ordenes"): "/v1/ordenes?usuario_externo=alguien",
+        ("GET", "/v1/ordenes/{orden_id}"): f"/v1/ordenes/{NO_EXISTE}",
+    }
+    for (metodo, plantilla), ruta in rutas.items():
+        sin = teatro.pedir(metodo, ruta, headers={"Authorization": ""})
+        assert sin.status == 401, f"{metodo} {ruta} sin credencial dio {sin.status}"
+        assert sin.headers["www-authenticate"].startswith("Bearer")
+        API.validar(metodo, plantilla, sin)
+        ajena = teatro.pedir(metodo, ruta, headers={"Authorization": f"Bearer {club.clave}"})
+        assert ajena.status == 403, f"{metodo} {ruta} con la clave del club dio {ajena.status}"
+        API.validar(metodo, plantilla, ajena)
+
+
 # --------------------------------------------------------------------------- rutas internas
 def test_salud_cumple_el_contrato_interno(api):
     # /salud no sale por el gateway con los subdominios de los clientes, pero el gateway
     # la muestra en /estado/<servicio> (sin subdominio) y es la que consulta Consul
     from ayuda import GATEWAY
-    for servicio in ("eventos", "ordenes"):
+    for servicio in ("eventos", "ordenes", "acceso"):
         salud = INTERNO.validar("GET", "/salud", api.get(f"{GATEWAY}/estado/{servicio}"))
         assert salud["servicio"] == servicio
 

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: TicketStar - API para clientes
-  version: 1.0.0
+  version: 1.1.0
   description: |
     Es la API que usan los sistemas de nuestros clientes (teatros, clubes, productoras)
     para vender entradas con TicketStar. Todo entra por el gateway.
@@ -15,7 +15,17 @@ info:
     a la persona a nuestro checkout (`url_checkout`). En la forma B el cliente arma su
     propia pantalla y usa directamente las rutas de butacas, reservas y órdenes.
 
-    **Autenticación.** En esta versión todavía no hay. Se agrega en la Entrega 5.
+    **Autenticación (desde la 1.1.0, Entrega 5).** Cada pedido lleva
+    `Authorization: Bearer <credencial>`. El sistema del cliente usa su **clave de la API**
+    (la genera un administrador desde el panel y se muestra una sola vez). Nuestro checkout
+    usa un **token** que solo sirve para la compra de su sesión. Sin credencial, o con una
+    vencida o revocada, la respuesta es 401; con una credencial de otro cliente, o si el
+    token del checkout intenta algo que no le corresponde, 403.
+
+    Agregar la autenticación es un cambio que rompe a quien ya usaba la API, y por nuestras
+    propias reglas tendría que haber sido una v2. Como todavía no hay clientes reales (los dos
+    clientes son nuestros sitios de prueba), lo hicimos en la v1 y actualizamos los dos sitios
+    a la vez. `verificar.py --comparar v4-contratos` lo marca, como corresponde.
 
     **Versiones.** Mientras sea v1 solo se hacen cambios compatibles: rutas nuevas,
     campos nuevos en las respuestas o campos opcionales nuevos en los pedidos. Quien
@@ -25,7 +35,7 @@ info:
     `x-servicio` dice qué servicio de TicketStar atiende cada ruta. Al cliente no le
     importa, pero lo usamos para verificar el contrato contra el código y el gateway.
 servers:
-  - url: http://{cliente}.ticketstar.localhost
+  - url: https://{cliente}.ticketstar.localhost
     description: Desarrollo, con docker compose
     variables:
       cliente:
@@ -56,6 +66,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Cartelera"
+        "401":
+          $ref: "#/components/responses/NoAutenticado"
+        "403":
+          $ref: "#/components/responses/Prohibido"
         "503":
           $ref: "#/components/responses/NoDisponible"
 
@@ -78,6 +92,10 @@ paths:
           $ref: "#/components/responses/NoExiste"
         "422":
           $ref: "#/components/responses/DatosInvalidos"
+        "401":
+          $ref: "#/components/responses/NoAutenticado"
+        "403":
+          $ref: "#/components/responses/Prohibido"
         "503":
           $ref: "#/components/responses/NoDisponible"
 
@@ -105,6 +123,10 @@ paths:
                 $ref: "#/components/schemas/SesionCreada"
         "422":
           $ref: "#/components/responses/DatosInvalidos"
+        "401":
+          $ref: "#/components/responses/NoAutenticado"
+        "403":
+          $ref: "#/components/responses/Prohibido"
         "503":
           $ref: "#/components/responses/NoDisponible"
 
@@ -127,6 +149,10 @@ paths:
           $ref: "#/components/responses/NoExiste"
         "422":
           $ref: "#/components/responses/DatosInvalidos"
+        "401":
+          $ref: "#/components/responses/NoAutenticado"
+        "403":
+          $ref: "#/components/responses/Prohibido"
         "503":
           $ref: "#/components/responses/NoDisponible"
 
@@ -151,6 +177,10 @@ paths:
           $ref: "#/components/responses/NoExiste"
         "422":
           $ref: "#/components/responses/DatosInvalidos"
+        "401":
+          $ref: "#/components/responses/NoAutenticado"
+        "403":
+          $ref: "#/components/responses/Prohibido"
         "503":
           $ref: "#/components/responses/NoDisponible"
 
@@ -182,6 +212,10 @@ paths:
           $ref: "#/components/responses/Conflicto"
         "422":
           $ref: "#/components/responses/DatosInvalidos"
+        "401":
+          $ref: "#/components/responses/NoAutenticado"
+        "403":
+          $ref: "#/components/responses/Prohibido"
         "503":
           $ref: "#/components/responses/NoDisponible"
 
@@ -204,6 +238,10 @@ paths:
           $ref: "#/components/responses/NoExiste"
         "422":
           $ref: "#/components/responses/DatosInvalidos"
+        "401":
+          $ref: "#/components/responses/NoAutenticado"
+        "403":
+          $ref: "#/components/responses/Prohibido"
         "503":
           $ref: "#/components/responses/NoDisponible"
     delete:
@@ -222,6 +260,10 @@ paths:
           $ref: "#/components/responses/Conflicto"
         "422":
           $ref: "#/components/responses/DatosInvalidos"
+        "401":
+          $ref: "#/components/responses/NoAutenticado"
+        "403":
+          $ref: "#/components/responses/Prohibido"
         "503":
           $ref: "#/components/responses/NoDisponible"
 
@@ -230,7 +272,7 @@ paths:
       operationId: confirmarReserva
       x-servicio: ordenes
       tags: [Compra]
-      summary: Confirma la compra (por ahora el pago es simulado)
+      summary: Confirma la compra (el cliente cobró por su cuenta)
       description: |
         Las butacas pasan a vendidas y se crea la orden. Si se llama dos veces con la
         misma reserva (un doble clic), devuelve la misma orden y no crea otra. Cuando la
@@ -250,6 +292,10 @@ paths:
           $ref: "#/components/responses/Conflicto"
         "422":
           $ref: "#/components/responses/DatosInvalidos"
+        "401":
+          $ref: "#/components/responses/NoAutenticado"
+        "403":
+          $ref: "#/components/responses/Prohibido"
         "503":
           $ref: "#/components/responses/NoDisponible"
 
@@ -275,6 +321,10 @@ paths:
                 $ref: "#/components/schemas/OrdenesDeUsuario"
         "422":
           $ref: "#/components/responses/DatosInvalidos"
+        "401":
+          $ref: "#/components/responses/NoAutenticado"
+        "403":
+          $ref: "#/components/responses/Prohibido"
         "503":
           $ref: "#/components/responses/NoDisponible"
 
@@ -297,6 +347,10 @@ paths:
           $ref: "#/components/responses/NoExiste"
         "422":
           $ref: "#/components/responses/DatosInvalidos"
+        "401":
+          $ref: "#/components/responses/NoAutenticado"
+        "403":
+          $ref: "#/components/responses/Prohibido"
         "503":
           $ref: "#/components/responses/NoDisponible"
 
@@ -309,6 +363,8 @@ paths:
       description: |
         No la llama el sistema del cliente: es la página a la que manda a la persona
         (`url_checkout` de la sesión). Al terminar, la página ofrece volver a `url_retorno`.
+      # La página es pública: el id de la sesión hace de llave
+      security: []
       parameters:
         - $ref: "#/components/parameters/SesionId"
       responses:
@@ -327,7 +383,26 @@ paths:
         "422":
           $ref: "#/components/responses/DatosInvalidos"
 
+security:
+  - claveApi: []
+  - tokenCheckout: []
+
 components:
+  securitySchemes:
+    claveApi:
+      type: http
+      scheme: bearer
+      description: |
+        La clave de la API del cliente (empieza con `tsk_`). Se usa de servidor a servidor:
+        nunca tiene que llegar al navegador. Si se filtra, se revoca desde el panel.
+    tokenCheckout:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        Lo usa nuestro checkout (forma A) desde el navegador. Vale lo mismo que la sesión de
+        compra y solo permite ver la cartelera y hacer la compra de esa sesión.
+
   parameters:
     EventoId:
       name: evento_id
@@ -364,6 +439,24 @@ components:
         format: uuid
 
   responses:
+    NoAutenticado:
+      description: Falta la credencial, o no es válida, venció o fue revocada
+      headers:
+        WWW-Authenticate:
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Prohibido:
+      description: |
+        La credencial es de otro cliente, o es el token del checkout intentando algo que no
+        le corresponde (otra sesión, abrir sesiones, listar órdenes).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
     NoExiste:
       description: No existe (o es de otro cliente, que para el que pregunta es lo mismo)
       content:
@@ -620,7 +713,8 @@ components:
 
     Orden:
       type: object
-      required: [id, codigo, reserva_id, usuario_externo, email, butacas, total, creada, funcion_id, evento, lugar, fecha]
+      required: [id, codigo, reserva_id, usuario_externo, email, butacas, total, creada, funcion_id, evento, lugar, fecha,
+                 entradas]
       properties:
         id:
           type: string
@@ -654,6 +748,36 @@ components:
           type: string
         fecha:
           $ref: "#/components/schemas/FechaLocal"
+        entradas:
+          type: array
+          description: Una por butaca (desde la 1.1.0). Las compras de antes de la 1.1.0 no tienen.
+          items:
+            $ref: "#/components/schemas/Entrada"
+
+    Entrada:
+      type: object
+      required: [id, butaca, codigo, estado, qr_svg]
+      properties:
+        id:
+          type: string
+          format: uuid
+        butaca:
+          type: string
+          examples: [Platea-C-7]
+        codigo:
+          type: string
+          description: |
+            Lo que va en el QR: un texto firmado por TicketStar (TS1.<datos>.<firma>). La puerta
+            verifica la firma, así que no se puede inventar ni modificar. Sirve para entrar una
+            sola vez.
+          pattern: "^TS1\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$"
+        estado:
+          type: string
+          enum: [valida, anulada]
+          description: anulada si la compra se devolvió
+        qr_svg:
+          type: string
+          description: El QR ya dibujado (SVG), para mostrarlo tal cual en una página
 
     OrdenesDeUsuario:
       type: object

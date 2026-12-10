@@ -15,14 +15,17 @@ TicketStar es un servicio de venta de entradas que se le ofrece a teatros, clube
 | 2. Infraestructura | `v2-infraestructura` | [docs/entrega-2](docs/entrega-2) |
 | 3. Comunicación síncrona y asíncrona | `v3-comunicacion` | [docs/entrega-3](docs/entrega-3) |
 | 4. Contratos de interfaz y descubrimiento de servicios | `v4-contratos` | [docs/entrega-4](docs/entrega-4) |
+| 5. Seguridad y confiabilidad | `v5-seguridad` | [docs/entrega-5](docs/entrega-5) |
 
-## Qué hay andando (Entrega 4)
+## Qué hay andando (Entrega 5)
 
-Ya se puede comprar de punta a punta: elegir las butacas, reservarlas, pagar (por ahora simulado) y recibir el mail. En la Entrega 4 se agregó:
+Ya se puede comprar de punta a punta: elegir las butacas, reservarlas, pagar (por ahora simulado), recibir el mail con las entradas y entrar al evento con el QR. En la Entrega 5 se agregó:
 
-- **Los contratos** de cada interfaz, en la carpeta [`contratos/`](contratos): la API para clientes y las rutas internas en OpenAPI, y el aviso de RabbitMQ en AsyncAPI. Hay un script que verifica que el código los cumpla.
-- **Descubrimiento de servicios con Consul**: ningún servicio tiene anotada la dirección de otro. Cada instancia se anota sola al arrancar y el gateway las busca en Consul.
-- **El segundo cliente de prueba**, el Club Atlético, que usa la forma B (solo API) y está hecho solo a partir del contrato.
+- Seguridad: la API pide credencial (la clave del sistema de cada cliente, o el token de nuestro checkout), el personal de cada cliente tiene usuarios con roles en un panel (`/panel`) y todo va cifrado con TLS. El informe de amenazas está en [docs/entrega-5/amenazas.md](docs/entrega-5/amenazas.md).
+- Entradas con QR firmado y la validación en la puerta: cada entrada sirve una sola vez, aunque la lean dos puertas a la vez.
+- Réplicas: dos instancias de órdenes y de acceso, dos nodos de Postgres (si se cae el primario, la réplica toma su lugar sola) y tres servidores de Consul.
+
+Antes (Entrega 4) se habían agregado los contratos de cada interfaz ([`contratos/`](contratos)), el descubrimiento de servicios con Consul y el segundo cliente de prueba.
 
 Son tres sistemas separados, cada uno con su propio `docker compose`:
 
@@ -30,14 +33,16 @@ Son tres sistemas separados, cada uno con su propio `docker compose`:
 
 | Contenedor | Qué hace | Se ve desde afuera |
 |---|---|---|
-| `gateway` | nginx. Mira el subdominio para saber de qué cliente es el pedido y lo manda al servicio que corresponde. | Sí, puerto 80 |
+| `gateway` | nginx. Mira el subdominio para saber de qué cliente es el pedido, le pide a acceso que revise la credencial y lo manda al servicio que corresponde. | Sí, puertos 443 (HTTPS) y 80 (redirige a HTTPS) |
+| `acceso-1`, `acceso-2` | Python + FastAPI. Claves de la API, tokens del checkout, usuarios del personal (panel) y validación de las entradas en la puerta. | No |
 | `eventos` | Python + FastAPI. La cartelera de cada cliente: eventos, funciones y cómo es cada sala. | No |
-| `ordenes` | Python + FastAPI. Sesiones de compra, reserva de butacas, órdenes y la página de checkout. | No |
-| `notificaciones` | Python. Escucha la cola y manda el mail de cada compra. No tiene API. | No |
-| `postgres` | Postgres 17. Cada servicio tiene su propio esquema. | No |
-| `rabbitmq` | RabbitMQ 4.3. La cola de avisos entre nuestros servicios. | Solo su consola, en esta máquina (15672) |
+| `ordenes-1`, `ordenes-2` | Python + FastAPI. Sesiones de compra, reserva de butacas, órdenes, entradas con QR y la página de checkout. | No |
+| `notificaciones` | Python. Escucha la cola y manda el mail de cada compra, con los QR. No tiene API. | No |
+| `postgres-1`, `postgres-2` | Postgres 17 con nuestro supervisor (`bases/postgres/nodo.py`): uno es el primario y el otro su réplica sincrónica. | No |
+| `consul-1`, `consul-2`, `consul-3` | Consul 2.1. El registro de servicios (y el candado que dice cuál Postgres es el primario). | Solo su API y su pantalla, en esta máquina (8501 a 8503) |
+| `rabbitmq` | RabbitMQ 4.3, solo con TLS. La cola de avisos entre nuestros servicios. | Solo su consola, en esta máquina (15672) |
 | `mail` | Mailpit. Una casilla de prueba que hace de servidor de mail de afuera. | Solo su pantalla, en esta máquina (8025) |
-| `consul` | Consul 2.1. El registro de servicios: quién está prendido y en qué dirección. | Solo su pantalla, en esta máquina (8500) |
+| `certificados` | Corre una vez al principio: crea la CA de desarrollo y los certificados ([`seguridad/certificados.py`](seguridad/certificados.py)). | No |
 
 **Sitio del Teatro Avenida** (`clientes-demo/teatro-avenida`)
 
@@ -54,9 +59,10 @@ El segundo cliente de prueba, también en Node. Usa la forma B: la persona nunca
 | Sitio del teatro y checkout | gateway y servicios | REST (síncrono) | Hay una persona esperando la respuesta en la pantalla. |
 | `ordenes` | `eventos` | REST (síncrono), por la red interna | Para armar las butacas de una función, órdenes necesita saber en ese momento cómo es la sala. |
 | gateway y `ordenes` | `consul` | DNS (gateway) y HTTP (órdenes) | Para saber en qué dirección está cada instancia sana de un servicio. |
+| gateway | `acceso` | Una subconsulta REST por cada pedido (`auth_request`) | Para saber si la credencial vale y qué puede hacer antes de pasar el pedido. |
 | `ordenes` | `notificaciones` | Mensajes por RabbitMQ (asíncrono) | Nadie espera el mail mirando la pantalla. Si notificaciones está apagado, el aviso queda en la cola. |
 
-La explicación completa está en los informes de la [Entrega 3](docs/entrega-3) y la [Entrega 4](docs/entrega-4).
+Todas estas conexiones van cifradas con TLS, y cada uno verifica el certificado del otro lado. La explicación completa está en los informes de la [Entrega 3](docs/entrega-3), la [Entrega 4](docs/entrega-4) y la [Entrega 5](docs/entrega-5).
 
 ## Cómo levantarlo
 
@@ -64,7 +70,7 @@ La explicación completa está en los informes de la [Entrega 3](docs/entrega-3)
 
 - Docker Desktop (o Docker Engine con el plugin `compose`).
 - git.
-- Los puertos 80, 3001 y 3002 libres, y también el 8025, el 8500 y el 15672 (se abren solo en la propia máquina). Si el 80 está ocupado, ver [Problemas comunes](#problemas-comunes).
+- Los puertos 443, 80, 3001 y 3002 libres, y también el 8025, del 8501 al 8503 y el 15672 (se abren solo en la propia máquina). Si el 443 o el 80 están ocupados, ver [Problemas comunes](#problemas-comunes).
 - Para las pruebas, Python 3.10 o más nuevo.
 
 ### Paso a paso
@@ -76,26 +82,27 @@ La explicación completa está en los informes de la [Entrega 3](docs/entrega-3)
    cd ticketstar
    ```
 
-2. Levantar TicketStar (la primera vez tarda un poco porque construye las imágenes):
+2. Levantar TicketStar (la primera vez tarda un poco porque construye las imágenes y crea los certificados):
 
    ```bash
    docker compose up -d --build
    ```
 
-3. Ver que estén los ocho contenedores corriendo:
+3. Ver que estén los 15 contenedores corriendo (`certificados` aparece terminado: corre una vez y listo):
 
    ```bash
    docker compose ps
    ```
 
-4. Probar la API con cada cliente. Cada subdominio devuelve solo sus propios eventos:
+4. Probar la API con cada cliente. Sin la clave contesta 401; con la clave, cada subdominio devuelve solo sus propios eventos:
 
    ```bash
-   curl http://teatro-avenida.ticketstar.localhost/v1/eventos
-   curl http://club-atletico.ticketstar.localhost/v1/eventos
+   curl --cacert seguridad/certs/ca.crt https://teatro-avenida.ticketstar.localhost/v1/eventos
+   curl --cacert seguridad/certs/ca.crt -H "Authorization: Bearer tsk_teatro_demo_9f2c4e1ab7d84c3e" https://teatro-avenida.ticketstar.localhost/v1/eventos
+   curl --cacert seguridad/certs/ca.crt -H "Authorization: Bearer tsk_club_demo_51be07c3a9e24f6d" https://club-atletico.ticketstar.localhost/v1/eventos
    ```
 
-   También se puede abrir en el navegador. Los subdominios de `localhost` apuntan a la propia máquina, así que no hace falta tocar el archivo `hosts`.
+   `--cacert` le dice a curl que confíe en nuestra CA de desarrollo. Los subdominios de `localhost` apuntan a la propia máquina, así que no hace falta tocar el archivo `hosts`.
 
 5. Levantar los sitios de los dos clientes, que están en otros compose:
 
@@ -104,31 +111,37 @@ La explicación completa está en los informes de la [Entrega 3](docs/entrega-3)
    docker compose -f clientes-demo/club-atletico/docker-compose.yml up -d --build
    ```
 
-6. Abrir <http://localhost:3001>, tocar "Comprar entradas" en algún evento y hacer la compra: elegir las butacas en el mapa, "Reservar" y "Pagar". El checkout es de TicketStar y está en `teatro-avenida.ticketstar.localhost`.
+6. Abrir <https://localhost:3001> (el navegador avisa que no conoce la CA: aceptar el aviso, o importar `seguridad/certs/ca.crt` como autoridad de confianza), tocar "Comprar entradas" en algún evento y hacer la compra: elegir las butacas en el mapa, "Reservar" y "Pagar". El checkout es de TicketStar y está en `teatro-avenida.ticketstar.localhost`.
 
-7. Ver el mail de la compra en la casilla de prueba, <http://localhost:8025>, y la compra en "Mis entradas" del sitio del teatro.
+7. Ver el mail de la compra, con el QR de cada entrada, en la casilla de prueba, <http://localhost:8025>, y la compra con sus QR en "Mis entradas" del sitio del teatro.
 
-8. Hacer lo mismo en el sitio del club, <http://localhost:3002> (forma B): "Elegir ubicación", marcar las ubicaciones en el estadio, "Reservar" y "Pagar". Acá no se pasa por el checkout de TicketStar.
+8. Hacer lo mismo en el sitio del club, <https://localhost:3002> (forma B): "Elegir ubicación", marcar las ubicaciones en el estadio, "Reservar" y "Pagar". Acá no se pasa por el checkout de TicketStar.
+
+9. Entrar al panel del teatro, <https://teatro-avenida.ticketstar.localhost/panel>, con `jorge` / `Puerta-Teatro-2026` (rol puerta), y pegar el código de una entrada (está en el atributo `data-codigo` del QR en "Mis entradas", o se escanea con la cámara del celular). La primera vez dice "Puede pasar" y la segunda "ya usada". Con `lucia` / `Admin-Teatro-2026` (admin) se ven además las ventas, los usuarios y las claves de la API. En el club son `marta` / `Admin-Club-2026` y `pedro` / `Puerta-Club-2026`.
 
 ### Descubrimiento de servicios
 
 Cada instancia de `eventos` y de `ordenes` se anota sola en Consul cuando arranca, con su dirección y su ruta `/salud`. Consul consulta esa ruta cada 5 segundos y, si una instancia no contesta, deja de darla. El gateway le pregunta a Consul por DNS (`ordenes.service.consul`) y reparte los pedidos entre las instancias sanas; órdenes le pregunta por la API de Consul dónde está eventos. Ningún archivo tiene la dirección de un servicio escrita.
 
-Para verlo andando, levantar dos instancias de órdenes:
+Hay dos instancias de órdenes (`ordenes-1` y `ordenes-2`) y en la pantalla de Consul, <https://localhost:8501/ui>, aparecen las dos con su chequeo en verde. Cada respuesta de órdenes trae el header `X-Instancia`, y pidiendo varias veces se ve que atienden las dos:
 
 ```bash
-docker compose up -d --scale ordenes=2
+curl -s --cacert seguridad/certs/ca.crt -H "Authorization: Bearer tsk_teatro_demo_9f2c4e1ab7d84c3e" -D - -o /dev/null https://teatro-avenida.ticketstar.localhost/v1/funciones/1/butacas | grep -i x-instancia
 ```
 
-En la pantalla de Consul, <http://localhost:8500>, aparecen las dos con su chequeo en verde. Cada respuesta de órdenes trae el header `X-Instancia`, y pidiendo varias veces se ve que atienden las dos:
+Si se apaga una con `docker compose stop ordenes-2`, al apagarse se borra sola de Consul. Si se cae de golpe (`docker compose kill ordenes-2`) no llega a borrarse, pero en unos segundos Consul la marca en rojo porque no contesta `/salud`. En los dos casos el gateway deja de mandarle pedidos sin que falle ninguno, y al prenderla de nuevo (`docker compose start ordenes-2`) se vuelve a anotar sola.
+
+Desde la Entrega 5 Consul tiene tres servidores: si se cae uno (aunque sea el líder), los otros dos siguen.
+
+### Probar las fallas
+
+`pruebas/test_fallas.py` tira cada pieza de golpe y mira que el sistema siga o se recupere: una instancia de órdenes o de acceso, el Postgres primario (la réplica toma su lugar en unos 30 segundos y no se pierde ninguna venta confirmada), la réplica, el líder de Consul y RabbitMQ. A mano:
 
 ```bash
-curl -s -D - -o /dev/null http://teatro-avenida.ticketstar.localhost/v1/funciones/1/butacas | grep -i x-instancia
+docker compose kill postgres-1            # si era el primario, en unos 30 s postgres-2 pasa a primario
+docker compose logs --tail 5 postgres-2   # "tomé el candado: paso a ser el primario"
+docker compose start postgres-1           # vuelve como réplica del nuevo primario
 ```
-
-Si se apaga una con `docker stop ticketstar-ordenes-2`, al apagarse se borra sola de Consul. Si se cae de golpe (`docker kill ticketstar-ordenes-2`) no llega a borrarse, pero en unos segundos Consul la marca en rojo porque no contesta `/salud`. En los dos casos el gateway deja de mandarle pedidos sin que falle ninguno, y al prenderla de nuevo (`docker start ticketstar-ordenes-2`) se vuelve a anotar sola.
-
-Consul corre en modo dev (un solo nodo, todo en memoria). Si se reinicia arranca vacío, y los servicios se vuelven a anotar solos en menos de 10 segundos. Mientras Consul está apagado el gateway no encuentra a nadie y contesta 503; en la Entrega 5 lo vamos a poner con réplicas.
 
 ### Probar el caso de concurrencia
 
@@ -158,7 +171,7 @@ Desde la raíz del repo:
 
 ```bash
 docker compose stop eventos
-curl http://teatro-avenida.ticketstar.localhost/v1/eventos
+curl --cacert seguridad/certs/ca.crt -H "Authorization: Bearer tsk_teatro_demo_9f2c4e1ab7d84c3e" https://teatro-avenida.ticketstar.localhost/v1/eventos
 # -> 503 {"detail": "El servicio no está disponible en este momento"}
 ```
 
@@ -171,8 +184,8 @@ docker compose start eventos
 En unos segundos el gateway lo vuelve a encontrar. Para ver el estado de cada servicio:
 
 ```bash
-curl http://localhost/estado/eventos
-curl http://localhost/estado/ordenes
+curl --cacert seguridad/certs/ca.crt https://localhost/estado/eventos
+curl --cacert seguridad/certs/ca.crt https://localhost/estado/ordenes
 ```
 
 ### Apagar todo
@@ -183,13 +196,13 @@ docker compose -f clientes-demo/club-atletico/docker-compose.yml down    # el si
 docker compose down                                                      # TicketStar
 ```
 
-Si además se quieren borrar los datos de la base y de la cola, agregar `-v` al primer comando.
+Si además se quieren borrar los datos de la base, de la cola y de Consul, agregar `-v` al último comando.
 
 ## API
 
 El contrato completo de la API está en [`contratos/api-clientes.v1.yaml`](contratos/api-clientes.v1.yaml) (OpenAPI 3.1), con lo que recibe y devuelve cada ruta y cada error posible. Cómo verlo, las reglas de versión y cómo se verifica que el código lo cumpla están en [`contratos/README.md`](contratos/README.md). Este es el resumen.
 
-Todas las rutas van por el subdominio del cliente, por ejemplo `http://teatro-avenida.ticketstar.localhost`.
+Todas las rutas van por HTTPS y por el subdominio del cliente, por ejemplo `https://teatro-avenida.ticketstar.localhost`, y piden la clave de la API del cliente en el header `Authorization: Bearer ...` (la del teatro en la demo es `tsk_teatro_demo_9f2c4e1ab7d84c3e`). Sin clave contestan 401 y con la clave de otro cliente, 403. El checkout usa un token propio que solo sirve para esa compra.
 
 | Método | Ruta | Servicio | Qué hace |
 |---|---|---|---|
@@ -209,12 +222,12 @@ Todas las rutas van por el subdominio del cliente, por ejemplo `http://teatro-av
 Ejemplo para abrir una sesión y reservar una butaca:
 
 ```bash
-curl -X POST http://teatro-avenida.ticketstar.localhost/v1/sesiones \
-  -H "Content-Type: application/json" \
+curl --cacert seguridad/certs/ca.crt -X POST https://teatro-avenida.ticketstar.localhost/v1/sesiones \
+  -H "Authorization: Bearer tsk_teatro_demo_9f2c4e1ab7d84c3e" -H "Content-Type: application/json" \
   -d '{"usuario_externo": "socio-1024", "email": "ana@example.com", "evento_id": 1}'
 
-curl -X POST http://teatro-avenida.ticketstar.localhost/v1/reservas \
-  -H "Content-Type: application/json" \
+curl --cacert seguridad/certs/ca.crt -X POST https://teatro-avenida.ticketstar.localhost/v1/reservas \
+  -H "Authorization: Bearer tsk_teatro_demo_9f2c4e1ab7d84c3e" -H "Content-Type: application/json" \
   -d '{"sesion_id": "EL-ID-DE-LA-SESION", "funcion_id": 1, "butacas": ["Platea-C-7", "Platea-C-8"]}'
 ```
 
@@ -226,10 +239,14 @@ Las rutas que empiezan con `/interno` son para que los servicios se llamen entre
 ticketstar/
   docker-compose.yml        nuestro sistema completo
   contratos/                los contratos de cada interfaz (OpenAPI y AsyncAPI) y el script que los verifica
-  gateway/nginx.conf        el gateway: subdominio -> cliente -> servicio (que busca en Consul)
+  gateway/nginx.conf        el gateway: subdominio -> cliente -> credencial (acceso) -> servicio (que busca en Consul)
+  seguridad/certificados.py crea la CA de desarrollo, los certificados y las claves (en seguridad/certs, fuera de Git)
+  bases/                    Postgres con su supervisor (nodo.py), y la configuración de Consul y RabbitMQ
   servicios/
+    comun/                  lo que comparten los servicios Python: TLS, Consul y la conexión a la base
+    acceso/                 credenciales, panel del personal y la puerta (FastAPI)
     eventos/                cartelera y salas (FastAPI)
-    ordenes/                sesiones, reservas, órdenes y checkout (FastAPI)
+    ordenes/                sesiones, reservas, órdenes, entradas con QR y checkout (FastAPI)
     notificaciones/         escucha la cola y manda los mails
   clientes-demo/
     teatro-avenida/         sitio de prueba de un cliente, forma A (Node), con su propio compose
@@ -240,10 +257,11 @@ ticketstar/
 
 ## Problemas comunes
 
-- **El puerto 80 está ocupado.** Copiar `.env.example` como `.env`, cambiar `PUERTO_GATEWAY=8080` y usar ese puerto en las URLs (`http://teatro-avenida.ticketstar.localhost:8080/v1/eventos`). El compose del teatro no hay que tocarlo, porque habla con el gateway por adentro de Docker. Al script de concurrencia hay que avisarle: `python pruebas/concurrencia.py --gateway http://127.0.0.1:8080`.
+- **El puerto 443 o el 80 están ocupados.** Copiar `.env.example` como `.env`, cambiar `PUERTO_GATEWAY=8443` y `PUERTO_GATEWAY_HTTP=8080`, y usar ese puerto en las URLs (`https://teatro-avenida.ticketstar.localhost:8443/v1/eventos`). Los compose de los clientes no hay que tocarlos, porque hablan con el gateway por adentro de Docker. A las pruebas hay que avisarles con `PUERTO_GATEWAY=8443`, y al script de concurrencia con `--gateway https://127.0.0.1:8443`.
+- **El navegador dice que la conexión no es privada.** Es porque los certificados son de nuestra CA de desarrollo. Se puede aceptar el aviso o importar `seguridad/certs/ca.crt` como autoridad de confianza.
 - **En PowerShell `curl` no funciona igual.** En Windows PowerShell `curl` es otro comando. Usar `curl.exe` en su lugar.
 - **El sitio del teatro no levanta y dice que no existe la red `ticketstar-publica`.** Hay que levantar primero TicketStar (paso 2), que es el que crea esa red.
 - **Algún navegador no abre `*.localhost`.** Probar con Chrome, Edge o Firefox, o usar curl.
-- **Un programa que no es el navegador ni curl no encuentra `teatro-avenida.ticketstar.localhost`.** Fuera del navegador ese nombre no siempre se resuelve solo, depende de la red. Se puede llamar al gateway por su dirección y mandar el subdominio aparte, que es lo que hacen nuestras pruebas: `curl -H "Host: teatro-avenida.ticketstar.localhost" http://127.0.0.1/v1/eventos`.
-- **Ya tenía levantada una entrega anterior.** No hace falta borrar nada: con `docker compose up -d --build` los servicios agregan solos las tablas y los datos nuevos (por ejemplo, las salas del club).
-- **El gateway contesta 503 a todo justo después de levantar.** Los servicios tardan unos segundos en anotarse en Consul y en pasar su primer chequeo de salud. Esperar 10 segundos y probar de nuevo, o mirar <http://localhost:8500>.
+- **Un programa que no es el navegador ni curl no encuentra `teatro-avenida.ticketstar.localhost`.** Fuera del navegador ese nombre no siempre se resuelve solo, depende de la red. Con curl se puede forzar: `curl --resolve teatro-avenida.ticketstar.localhost:443:127.0.0.1 --cacert seguridad/certs/ca.crt ...`.
+- **Ya tenía levantada una entrega anterior.** Con `docker compose up -d --build --remove-orphans` alcanza. Desde la Entrega 5 la base vive en dos volúmenes nuevos (uno por nodo), así que arranca de cero con los datos de prueba; el volumen viejo (`ticketstar_datos-postgres`) se puede borrar con `docker volume rm`.
+- **El gateway contesta 503 a todo justo después de levantar.** Los servicios tardan unos segundos en anotarse en Consul y en pasar su primer chequeo de salud. Esperar 10 segundos y probar de nuevo, o mirar <https://localhost:8501/ui>. Después de un cambio de primario de Postgres pasa lo mismo durante unos 30 segundos.

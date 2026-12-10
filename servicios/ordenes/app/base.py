@@ -5,6 +5,8 @@ import time
 import psycopg
 from psycopg.rows import dict_row
 
+from comun import base as base_comun
+
 DATABASE_URL = os.environ.get(
     "DATABASE_URL", "postgresql://ticketstar:ticketstar@localhost:5432/ticketstar"
 )
@@ -86,11 +88,24 @@ CREATE TABLE IF NOT EXISTS ordenes.mensajes (
 );
 
 CREATE INDEX IF NOT EXISTS ordenes_por_usuario ON ordenes.ordenes (cliente, usuario_externo);
+
+-- Una entrada por butaca vendida (Entrega 5). "codigo" es el texto firmado que va en el QR.
+-- Si la compra se devuelve, la entrada queda anulada y la puerta la rechaza.
+CREATE TABLE IF NOT EXISTS ordenes.entradas (
+    id         UUID PRIMARY KEY,
+    orden_id   UUID NOT NULL REFERENCES ordenes.ordenes (id),
+    cliente    TEXT NOT NULL,
+    funcion_id INT NOT NULL,
+    butaca     TEXT NOT NULL,
+    codigo     TEXT NOT NULL,
+    estado     TEXT NOT NULL DEFAULT 'valida' CHECK (estado IN ('valida', 'anulada')),
+    UNIQUE (orden_id, butaca)
+);
 """
 
 
 def conectar():
-    return psycopg.connect(
+    return base_comun.conectar(
         DATABASE_URL,
         row_factory=dict_row,
         connect_timeout=3,
@@ -102,7 +117,7 @@ def esperar_base(intentos=30):
     """Cuando se levanta todo junto, Postgres puede tardar unos segundos en aceptar conexiones."""
     for intento in range(1, intentos + 1):
         try:
-            with psycopg.connect(DATABASE_URL, connect_timeout=3):
+            with base_comun.conectar(DATABASE_URL, connect_timeout=3):
                 return
         except psycopg.OperationalError:
             print(f"Esperando a la base ({intento}/{intentos})...", flush=True)

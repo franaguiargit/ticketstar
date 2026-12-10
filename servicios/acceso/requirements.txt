@@ -1,0 +1,6 @@
+fastapi==0.118.3
+uvicorn==0.37.0
+psycopg[binary]==3.2.13
+httpx==0.28.1
+pyjwt==2.15.1
+cryptography==51.0.1

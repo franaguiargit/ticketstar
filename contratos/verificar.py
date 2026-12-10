@@ -138,6 +138,9 @@ def cargar_paquete(carpeta, modulo):
     "app", así que antes de cargar uno se olvida el anterior."""
     for nombre in [n for n in sys.modules if n == "app" or n.startswith("app.")]:
         del sys.modules[nombre]
+    # La librería común (servicios/comun) la comparten todos
+    if str(RAIZ / "servicios") not in sys.path:
+        sys.path.append(str(RAIZ / "servicios"))
     sys.path.insert(0, str(RAIZ / "servicios" / carpeta))
     try:
         return importlib.import_module(f"app.{modulo}")
@@ -170,8 +173,10 @@ def revisar_servicio(nombre, contratos):
 
         p_contrato, p_codigo = parametros(doc, esperada), parametros(implementado, hecha)
         if clave[1].startswith(("/v1/", "/checkout/")):
-            # X-Cliente lo pone el gateway: no es parte de la API pública
+            # X-Cliente y X-Credencial los pone el gateway: no son parte de la API pública
+            # (la credencial pública es Authorization, que está en securitySchemes)
             p_codigo.pop(("header", "x-cliente"), None)
+            p_codigo.pop(("header", "x-credencial"), None)
         elif ("header", "x-cliente") in p_contrato and ("header", "x-cliente") in p_codigo:
             # En el código es opcional para poder contestar un 400 claro si falta
             p_codigo[("header", "x-cliente")] = p_contrato[("header", "x-cliente")]
@@ -223,7 +228,7 @@ def bloques_del_gateway():
         exacta, prefijo, adentro = m.group(1), m.group(2), m.group(3)
         if prefijo.startswith("@"):
             continue
-        destino = re.search(r"http://([a-z0-9-]+)\.service\.consul", adentro)
+        destino = re.search(r"https?://([a-z0-9-]+)\.service\.consul", adentro)
         locations.append(("=" if exacta else "", prefijo, destino.group(1) if destino else None))
     return locations
 
@@ -281,6 +286,8 @@ def revisar_mensajes(mensajes):
         "email": None, "butacas": ["Platea-A-1"], "total": 9000,
         "creada": datetime.now(timezone.utc), "funcion_id": 6, "evento": "Noche de stand up",
         "lugar": "Sala chica", "fecha": datetime(2026, 12, 14, 22, 0),
+        "entradas": [{"id": "7d1c2a0e-3b7f-4c1e-9a55-2f0d6c8b1e01", "butaca": "Platea-A-1",
+                      "codigo": "TS1.eyJlIjoiN2QxYyJ9.ZmlybWE", "estado": "valida", "qr_svg": "<svg/>"}],
     }
     aviso = reservas.aviso_orden_confirmada(orden, "teatro-avenida", "Teatro Avenida")
     errores = list(Draft202012Validator(esquema, format_checker=Draft202012Validator.FORMAT_CHECKER).iter_errors(aviso))
@@ -395,6 +402,7 @@ def main():
     revisar_documentos(api, interno, mensajes)
     revisar_servicio("eventos", [api, interno])
     revisar_servicio("ordenes", [api, interno])
+    revisar_servicio("acceso", [api, interno])
     revisar_gateway(api, interno)
     revisar_mensajes(mensajes)
     if opciones.comparar:

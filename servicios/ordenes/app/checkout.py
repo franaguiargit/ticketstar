@@ -45,6 +45,8 @@ select { font-size: 14px; padding: 4px 6px; }
 .boton:disabled { background: #9aa5b8; cursor: default; }
 .boton.secundario { background: #fff; color: #1f3864; border: 1px solid #1f3864; }
 footer { text-align: center; font-size: 12px; color: #888; margin-top: 12px; }
+.entrada { display: inline-block; text-align: center; margin: 6px 10px 6px 0; font-size: 12px; }
+.entrada svg { display: block; }
 """
 
 PASOS = """
@@ -86,16 +88,21 @@ PASOS = """
     <tr><th>Total</th><td id="listo-total"></td></tr>
   </table>
   <p id="listo-mail"></p>
+  <h3>Tus entradas</h3>
+  <p class="referencias">Cada entrada tiene su QR. En la puerta lo escanean: sirve una sola vez.</p>
+  <div id="listo-entradas"></div>
   __VOLVER__
 </section>
 """
 
 
-def pagina_checkout(cliente, sesion, reserva=None, orden=None):
+def pagina_checkout(cliente, sesion, reserva=None, orden=None, token=None, error=None):
     nombre = escape(NOMBRES.get(cliente, cliente))
     script = ""
 
-    if sesion is None:
+    if error:
+        cuerpo = f"<h1>Comprá tus entradas para {nombre}</h1><p class=\"aviso\">{escape(error)}</p>"
+    elif sesion is None:
         cuerpo = "<h1>No encontramos esa compra</h1><p>El link no es válido o es de otro sitio.</p>"
     else:
         volver = ""
@@ -117,6 +124,8 @@ def pagina_checkout(cliente, sesion, reserva=None, orden=None):
                 "max_butacas": MAX_BUTACAS,
                 "reserva": reserva,
                 "orden": orden,
+                # Con este token el navegador llama a la API (solo sirve para esta compra)
+                "token": token,
             })).replace("<", "\\u003c")
             cuerpo = f"""
             <h1>Comprá tus entradas para {nombre}</h1>

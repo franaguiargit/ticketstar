@@ -4,7 +4,7 @@
 # comparte con nosotros la red "ticketstar-publica", por donde llega al gateway.
 # Antes hay que levantar TicketStar, que es el que crea esa red.
 #
-#   docker compose up -d --build     y después abrir http://localhost:3001
+#   docker compose up -d --build     y después abrir https://localhost:3001
 
 name: teatro-avenida
 
@@ -14,8 +14,16 @@ services:
     ports:
       - "3001:3000"
     environment:
-      TICKETSTAR_API: http://teatro-avenida.ticketstar.localhost
-      URL_SITIO: http://localhost:3001
+      TICKETSTAR_API: https://teatro-avenida.ticketstar.localhost
+      # La clave de la API que nos dio TicketStar (la de la demo; en serio iría en un secreto)
+      TICKETSTAR_CLAVE: "${CLAVE_API_TEATRO:-tsk_teatro_demo_9f2c4e1ab7d84c3e}"
+      # El sitio también va por HTTPS, con el certificado que le armamos con la CA de desarrollo
+      TLS_CERT: /certs/teatro-avenida.crt
+      TLS_KEY: /certs/teatro-avenida.key
+      NODE_EXTRA_CA_CERTS: /certs/ca.crt
+      URL_SITIO: https://localhost:3001
+    volumes:
+      - ../../seguridad/certs/teatro-avenida:/certs:ro
     networks:
       - ticketstar-publica
     restart: unless-stopped

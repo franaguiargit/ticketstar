@@ -18,7 +18,7 @@ def test_compra_completa(page, api, teatro):
 
     # Al comprar, el teatro abre la sesión y nos manda al checkout, en su subdominio
     page.locator(".evento", has_text="Noche de stand up").get_by_role("button", name="Comprar entradas").click()
-    expect(page).to_have_url(re.compile(r"^http://teatro-avenida\.ticketstar\.localhost(:\d+)?/checkout/"))
+    expect(page).to_have_url(re.compile(r"^https://teatro-avenida\.ticketstar\.localhost(:\d+)?/checkout/"))
     expect(page.get_by_role("heading", name="Noche de stand up")).to_be_visible()
     funcion_id = int(page.locator("#funcion").input_value())
 
@@ -69,5 +69,7 @@ def test_cancelar_y_elegir_de_nuevo(page, teatro):
     expect(page.get_by_role("heading", name="Tus butacas están reservadas")).to_be_visible()
 
     page.get_by_role("button", name="Elegir otras butacas").click()
+    # El checkout primero cancela la reserva y recién después vuelve a mostrar el mapa
+    expect(page.locator("#paso-pagar")).to_be_hidden()
     expect(page.locator(f'button[data-codigo="{codigo}"]')).to_be_enabled()
     assert teatro.butacas(funcion_id)[codigo] == "libre"

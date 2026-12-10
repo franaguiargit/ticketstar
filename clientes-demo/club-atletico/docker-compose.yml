@@ -4,7 +4,7 @@
 # otra empresa, y llega al gateway por la red "ticketstar-publica". Antes hay que
 # levantar TicketStar, que es el que crea esa red.
 #
-#   docker compose up -d --build     y después abrir http://localhost:3002
+#   docker compose up -d --build     y después abrir https://localhost:3002
 
 name: club-atletico
 
@@ -14,7 +14,15 @@ services:
     ports:
       - "3002:3000"
     environment:
-      TICKETSTAR_API: http://club-atletico.ticketstar.localhost
+      TICKETSTAR_API: https://club-atletico.ticketstar.localhost
+      # La clave de la API que nos dio TicketStar (la de la demo; en serio iría en un secreto)
+      TICKETSTAR_CLAVE: "${CLAVE_API_CLUB:-tsk_club_demo_51be07c3a9e24f6d}"
+      # El sitio también va por HTTPS, con el certificado que le armamos con la CA de desarrollo
+      TLS_CERT: /certs/club-atletico.crt
+      TLS_KEY: /certs/club-atletico.key
+      NODE_EXTRA_CA_CERTS: /certs/ca.crt
+    volumes:
+      - ../../seguridad/certs/club-atletico:/certs:ro
     networks:
       - ticketstar-publica
     restart: unless-stopped

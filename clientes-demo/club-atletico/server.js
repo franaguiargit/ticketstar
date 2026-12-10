@@ -8,10 +8,12 @@
 // mirar el código de TicketStar. Al lado de cada llamada está el operationId del
 // contrato que usa. Igual que el sitio del teatro, no usa librerías: solo Node.
 
+const fs = require("node:fs");
 const http = require("node:http");
+const https = require("node:https");
 
 const PUERTO = Number(process.env.PUERTO || 3000);
-const TICKETSTAR_API = process.env.TICKETSTAR_API || "http://club-atletico.ticketstar.localhost";
+const TICKETSTAR_API = process.env.TICKETSTAR_API || "https://club-atletico.ticketstar.localhost";
 
 // El login del club todavía no está hecho, así que usamos siempre este socio
 const SOCIO = { id: "socio-77", nombre: "Martín", email: "martin@example.com" };
@@ -23,12 +25,17 @@ class ErrorTicketStar extends Error {
   }
 }
 
+// La clave de la API que nos dio TicketStar (Entrega 5). Va en cada llamada, de servidor
+// a servidor: nunca llega al navegador de la persona.
+const CLAVE_API = process.env.TICKETSTAR_CLAVE || "tsk_club_demo_51be07c3a9e24f6d";
+const CABECERAS = { Authorization: `Bearer ${CLAVE_API}` };
+
 async function llamarTicketStar(metodo, ruta, cuerpo) {
   let respuesta;
   try {
     respuesta = await fetch(TICKETSTAR_API + ruta, {
       method: metodo,
-      headers: cuerpo ? { "Content-Type": "application/json" } : undefined,
+      headers: cuerpo ? { ...CABECERAS, "Content-Type": "application/json" } : CABECERAS,
       body: cuerpo ? JSON.stringify(cuerpo) : undefined,
       signal: AbortSignal.timeout(5000),
     });
@@ -67,6 +74,7 @@ function pagina(titulo, contenido) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapar(titulo)}</title>
 <style>
+.entradas { margin-top: 8px; } .entrada { display: inline-block; text-align: center; margin: 4px 12px 4px 0; font-size: 12px; } .entrada svg { display: block; }
   body { font-family: Verdana, sans-serif; margin: 0; background: #f2f5f2; color: #1d2b1d; font-size: 14px; }
   header { background: #14532d; color: #fff; padding: 14px 24px; border-bottom: 5px solid #facc15; }
   header h1 { margin: 0; font-size: 22px; }
@@ -177,6 +185,15 @@ async function paginaReserva(reservaId, error) {
     </div>`);
 }
 
+// Las entradas de una compra, con su QR. El QR ya viene dibujado por TicketStar (SVG);
+// el texto del código va en data-codigo para poder copiarlo.
+function entradasConQr(orden) {
+  const entradas = orden.entradas || [];
+  if (!entradas.length) return "";
+  return '<div class="entradas">' + entradas.map((e) => `
+    <div class="entrada" data-codigo="${escapar(e.codigo)}">${e.qr_svg}<span>${escapar(e.butaca)}</span></div>`).join("") + "</div>";
+}
+
 async function paginaMisEntradas(codigoNuevo) {
   const { ordenes } = await llamarTicketStar("GET", "/v1/ordenes?usuario_externo=" + encodeURIComponent(SOCIO.id)); // listarOrdenes
   const aviso = codigoNuevo ? `<p class="ok">¡Listo! Tu compra ${escapar(codigoNuevo)} está confirmada.</p>` : "";
@@ -185,6 +202,7 @@ async function paginaMisEntradas(codigoNuevo) {
       <h3>${escapar(o.evento)}</h3>
       <p class="gris">${escapar(o.lugar)} · ${formatearFecha(o.fecha)}</p>
       <p>Ubicaciones: ${o.butacas.map(escapar).join(", ")} · Total ${pesos(o.total)} · Compra ${escapar(o.codigo)}</p>
+      ${entradasConQr(o)}
     </div>`).join("") : "<p>Todavía no compraste entradas.</p>";
   return pagina("Mis entradas - Club Atlético", "<h2>Mis entradas</h2>" + aviso + lista);
 }
@@ -246,7 +264,17 @@ function redirigir(res, destino) {
   res.end();
 }
 
-const servidor = http.createServer(async (req, res) => {
+// Desde la Entrega 5 el sitio se sirve por HTTPS (TLS_CERT y TLS_KEY) y, al llamar a
+// TicketStar, Node verifica nuestro certificado (la CA va en NODE_EXTRA_CA_CERTS).
+function crearServidor(manejador) {
+  if (process.env.TLS_CERT) {
+    const opciones = { cert: fs.readFileSync(process.env.TLS_CERT), key: fs.readFileSync(process.env.TLS_KEY) };
+    return https.createServer(opciones, manejador);
+  }
+  return http.createServer(manejador);
+}
+
+const servidor = crearServidor(async (req, res) => {
   const url = new URL(req.url, "http://club");
   const partes = url.pathname.split("/").filter(Boolean);
   try {

@@ -14,9 +14,12 @@ let refresco = null;
 
 async function api(metodo, ruta, cuerpo) {
   try {
+    // El token solo sirve para esta compra: con él no se puede abrir otra sesión ni ver otras compras
+    const headers = { Authorization: "Bearer " + datos.token };
+    if (cuerpo) headers["Content-Type"] = "application/json";
     const respuesta = await fetch(ruta, {
       method: metodo,
-      headers: cuerpo ? { "Content-Type": "application/json" } : {},
+      headers,
       body: cuerpo ? JSON.stringify(cuerpo) : undefined,
     });
     const json = await respuesta.json().catch(() => ({}));
@@ -228,6 +231,16 @@ function mostrarListo(orden) {
   $("listo-butacas").textContent = orden.butacas.join(", ");
   $("listo-total").textContent = plata(orden.total);
   $("listo-mail").textContent = orden.email ? `Te mandamos las entradas a ${orden.email}.` : "";
+  // El QR lo arma TicketStar (SVG); acá solo lo mostramos
+  $("listo-entradas").innerHTML = "";
+  for (const entrada of orden.entradas || []) {
+    const caja = document.createElement("div");
+    caja.className = "entrada";
+    caja.dataset.codigo = entrada.codigo;
+    caja.innerHTML = entrada.qr_svg;
+    caja.append(entrada.butaca);
+    $("listo-entradas").append(caja);
+  }
 }
 
 if (datos.orden) mostrarListo(datos.orden);

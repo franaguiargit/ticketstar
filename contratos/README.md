@@ -33,6 +33,8 @@ Estos cambios **rompen** a quien ya usa la API y no se pueden hacer en la v1:
 
 Si hace falta uno de esos cambios, se hace una v2 (`api-clientes.v2.yaml`, rutas `/v2/...`) y la v1 sigue andando un tiempo para que los clientes se pasen con calma.
 
+Una excepción, a propósito: en la Entrega 5 la API empezó a pedir credencial (versión 1.1.0), que según estas reglas rompe. Lo hicimos dentro de la v1 porque todavía no hay clientes reales y los dos sitios de prueba son nuestros. `verificar.py --comparar v4-contratos` lo marca como cambio que rompe, y está bien que lo marque.
+
 Por dentro cada servicio puede cambiar lo que quiera mientras cumpla el contrato. Por ejemplo, en esta entrega eventos dejó de guardar la capacidad de cada función y ahora la calcula con los sectores de la sala: la columna desapareció de la base, pero el campo `capacidad` sigue saliendo igual y nadie se enteró.
 
 ## Cómo se verifica

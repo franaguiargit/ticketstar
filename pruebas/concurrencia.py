@@ -1,7 +1,7 @@
 """Prueba del caso de concurrencia: muchos pedidos a la vez por la misma butaca.
 
     python pruebas/concurrencia.py
-    python pruebas/concurrencia.py --gateway http://127.0.0.1:8080 --pedidos 50 --rondas 10
+    python pruebas/concurrencia.py --gateway https://127.0.0.1:8443 --pedidos 50 --rondas 10
 
 En cada ronda elige una butaca libre, abre una sesión de compra por cada pedido
 y los larga todos juntos contra POST /v1/reservas. Tiene que quedarse con la
@@ -13,7 +13,10 @@ los pedidos de un cliente.
 """
 import argparse
 import json
+import os
+import pathlib
 import random
+import ssl
 import sys
 import threading
 import time
@@ -24,7 +27,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
 parser = argparse.ArgumentParser(description="Prueba de concurrencia de la reserva de butacas")
-parser.add_argument("--gateway", default="http://127.0.0.1", help="dónde está el gateway (por defecto http://127.0.0.1)")
+parser.add_argument("--gateway", default="https://127.0.0.1", help="dónde está el gateway (por defecto https://127.0.0.1)")
 parser.add_argument("--cliente", default="teatro-avenida", help="subdominio del cliente")
 parser.add_argument("--pedidos", type=int, default=20, help="cuántos pedidos se largan a la vez en cada ronda")
 parser.add_argument("--rondas", type=int, default=5, help="cuántas butacas distintas se prueban")
@@ -36,6 +39,10 @@ args = parser.parse_args()
 puerto = urllib.parse.urlsplit(args.gateway).port
 HOST = f"{args.cliente}.ticketstar.localhost" + (f":{puerto}" if puerto else "")
 
+# Desde la Entrega 5 el gateway es HTTPS: verificamos su certificado con nuestra CA
+CA = os.environ.get("TICKETSTAR_CA", str(pathlib.Path(__file__).resolve().parents[1] / "seguridad" / "certs" / "ca.crt"))
+TLS = ssl.create_default_context(cafile=CA)
+
 
 def pedir(metodo, ruta, cuerpo=None):
     """Devuelve (código de estado, respuesta, instancia que atendió)."""
@@ -46,7 +53,7 @@ def pedir(metodo, ruta, cuerpo=None):
         headers={"Host": HOST, "Content-Type": "application/json"},
     )
     try:
-        with urllib.request.urlopen(pedido, timeout=30) as respuesta:
+        with urllib.request.urlopen(pedido, timeout=30, context=TLS) as respuesta:
             texto = respuesta.read()
             return respuesta.status, json.loads(texto) if texto else {}, respuesta.headers.get("X-Instancia")
     except urllib.error.HTTPError as error:

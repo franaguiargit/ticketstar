@@ -6,19 +6,26 @@ confirmada, le manda a la persona el mail con sus entradas.
 Es asíncrono porque nadie está mirando la pantalla esperando el mail. Si este
 servicio está apagado, los avisos se juntan en la cola y se mandan cuando vuelve.
 """
+import io
 import json
 import os
 import smtplib
 import time
 from email.message import EmailMessage
+from html import escape
+
+import segno
 
 import pika
 import psycopg
 
+from comun import base as base_comun
+from comun import tls
+
 DATABASE_URL = os.environ.get(
     "DATABASE_URL", "postgresql://ticketstar:ticketstar@localhost:5432/ticketstar"
 )
-RABBITMQ_URL = os.environ.get("RABBITMQ_URL", "amqp://ticketstar:ticketstar@rabbitmq:5672/")
+RABBITMQ_URL = os.environ.get("RABBITMQ_URL", "amqps://ticketstar:ticketstar@rabbitmq:5671/")
 SMTP_HOST = os.environ.get("SMTP_HOST", "mail")
 SMTP_PORT = int(os.environ.get("SMTP_PORT", "1025"))
 REMITENTE = os.environ.get("REMITENTE", "entradas@ticketstar.example")
@@ -45,7 +52,7 @@ CREATE TABLE IF NOT EXISTS notificaciones.enviados (
 
 
 def conectar():
-    return psycopg.connect(DATABASE_URL, connect_timeout=3, options="-c search_path=notificaciones")
+    return base_comun.conectar(DATABASE_URL, connect_timeout=3, options="-c search_path=notificaciones")
 
 
 def esperar_base(intentos=30):
@@ -83,6 +90,30 @@ def armar_mail(orden):
         f"Código de compra: {orden['codigo']}\n\n"
         "Venta de entradas powered by TicketStar\n"
     )
+    # Desde la Entrega 5 el mail trae las entradas: un QR por butaca. En la puerta lo
+    # escanean y sirve una sola vez. Va como imagen adentro del mail y, por si el programa
+    # de mail no muestra imágenes, también el código en texto.
+    entradas = orden.get("entradas") or []
+    if entradas:
+        bloques = []
+        for i, entrada in enumerate(entradas):
+            bloques.append(f'<div style="display:inline-block;text-align:center;margin:8px">'
+                           f'<img src="cid:qr{i}" alt="QR de la entrada" width="180"><br>'
+                           f'<b>{escape(entrada["butaca"])}</b></div>')
+        mail.add_alternative(
+            f"<p>¡Gracias por tu compra en {escape(orden['cliente_nombre'])}!</p>"
+            f"<p><b>{escape(orden['evento'])}</b><br>{escape(formatear_fecha(orden['fecha']))}, "
+            f"{escape(orden['lugar'])}<br>Total: ${total} · Compra {escape(orden['codigo'])}</p>"
+            f"<p>Tus entradas (mostrá el QR en la puerta, cada uno sirve una sola vez):</p>"
+            + "".join(bloques) +
+            "<p style='color:#888;font-size:12px'>Venta de entradas powered by TicketStar</p>",
+            subtype="html")
+        parte_html = mail.get_payload()[1]
+        for i, entrada in enumerate(entradas):
+            png = io.BytesIO()
+            segno.make(entrada["codigo"], error="m").save(png, kind="png", scale=5, border=2)
+            parte_html.add_related(png.getvalue(), maintype="image", subtype="png", cid=f"<qr{i}>",
+                                   filename=f"entrada-{entrada['butaca']}.png")
     return mail
 
 
@@ -103,6 +134,8 @@ def procesar(mensaje_id, tipo, orden):
         else:
             # Si el mail falla, sale por error y se deshace el INSERT de arriba
             with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=10) as smtp:
+                # El mail también sale cifrado (STARTTLS), verificando el certificado del servidor
+                smtp.starttls(context=tls.contexto())
                 smtp.send_message(mail)
             print(f"Mail enviado a {orden['email']}: {mail['Subject']}", flush=True)
 
@@ -126,7 +159,7 @@ def al_recibir(canal, entrega, propiedades, cuerpo):
 
 
 def escuchar():
-    conexion = pika.BlockingConnection(pika.URLParameters(RABBITMQ_URL))
+    conexion = pika.BlockingConnection(tls.parametros_rabbit(RABBITMQ_URL))
     canal = conexion.channel()
     canal.exchange_declare(EXCHANGE, exchange_type="topic", durable=True)
     # La cola es durable: si se reinicia RabbitMQ, los avisos pendientes no se pierden

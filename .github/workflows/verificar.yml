@@ -23,6 +23,7 @@ jobs:
           -r servicios/eventos/requirements.txt
           -r servicios/ordenes/requirements.txt
           -r servicios/notificaciones/requirements.txt
+          -r servicios/acceso/requirements.txt
       - name: Verificar los contratos
         run: python contratos/verificar.py
 
@@ -32,17 +33,22 @@ jobs:
     needs: contratos
     steps:
       - uses: actions/checkout@v4
-      - name: Levantar TicketStar (con dos instancias de órdenes) y los sitios de los clientes
+      - name: Levantar TicketStar y los sitios de los clientes
         run: |
-          docker compose up -d --build --scale ordenes=2
+          docker compose up -d --build
           docker compose -f clientes-demo/teatro-avenida/docker-compose.yml up -d --build
           docker compose -f clientes-demo/club-atletico/docker-compose.yml up -d --build
-      - name: Esperar a que los servicios se anoten en Consul
+      - name: Esperar a que esté todo andando (Postgres replicado y los servicios anotados en Consul)
         run: |
-          for i in $(seq 60); do
-            if curl -sf -H "Host: teatro-avenida.ticketstar.localhost" http://127.0.0.1/v1/eventos > /dev/null \
-               && [ "$(curl -s 'http://127.0.0.1:8500/v1/health/service/ordenes?passing=true' | grep -o '"ServiceID"' | wc -l)" = "2" ] \
-               && curl -sf http://localhost:3001/salud > /dev/null && curl -sf http://localhost:3002/salud > /dev/null; then
+          CA=seguridad/certs/ca.crt
+          for i in $(seq 90); do
+            if curl -sf --cacert $CA --resolve teatro-avenida.ticketstar.localhost:443:127.0.0.1 \
+                 -H "Authorization: Bearer tsk_teatro_demo_9f2c4e1ab7d84c3e" \
+                 https://teatro-avenida.ticketstar.localhost/v1/eventos > /dev/null \
+               && [ "$(curl -s --cacert $CA 'https://127.0.0.1:8501/v1/health/service/ordenes?passing=true' | grep -o '"ServiceID"' | wc -l)" = "2" ] \
+               && [ "$(curl -s --cacert $CA 'https://127.0.0.1:8501/v1/kv/ticketstar/postgres/sincronica?raw')" != "" ] \
+               && curl -sf --cacert $CA https://localhost:3001/salud > /dev/null \
+               && curl -sf --cacert $CA https://localhost:3002/salud > /dev/null; then
               docker compose ps
               exit 0
             fi
@@ -57,7 +63,9 @@ jobs:
         run: |
           pip install -r pruebas/requirements.txt
           python -m playwright install --with-deps chromium
-      - name: Pruebas de contrato, de navegador y de descubrimiento
+      - name: Todas las pruebas (contratos, navegador, seguridad, puerta y fallas)
+        env:
+          CONSUL_URL: https://127.0.0.1:8501,https://127.0.0.1:8502,https://127.0.0.1:8503
         run: pytest pruebas -v
       - name: Caso de concurrencia
         run: python pruebas/concurrencia.py

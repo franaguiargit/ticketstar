@@ -38,10 +38,11 @@ def test_el_gateway_reparte_entre_las_instancias_que_da_consul(teatro):
 
 def test_el_gateway_no_tiene_direcciones_fijas():
     # Los servicios se nombran como los publica Consul (<servicio>.service.consul),
-    # y el gateway le pregunta a Consul por DNS
+    # y el gateway le pregunta a Consul por DNS (a cualquiera de los 3 servidores, desde la E5)
     import pathlib
     conf = (pathlib.Path(__file__).resolve().parent.parent / "gateway" / "nginx.conf").read_text(encoding="utf-8")
-    assert "resolver consul:8600" in conf
+    resolver = next(l.split() for l in conf.splitlines() if l.strip().startswith("resolver "))
+    assert sum(x.endswith(":8600") for x in resolver) == 3, resolver
     destinos = [linea.split()[-1] for linea in conf.splitlines() if linea.strip().startswith("set $destino")]
     assert destinos and all(".service.consul:" in d for d in destinos), destinos
 

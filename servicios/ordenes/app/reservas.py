@@ -6,12 +6,13 @@ misma butaca al mismo tiempo. Se resuelve en la base, en tomar_butaca().
 import os
 import string
 import uuid
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 
-from . import cartelera
+from . import cartelera, entradas
 from .base import conectar
 
 # El tipo de aviso que se publica en RabbitMQ (contratos/mensajes.v1.yaml)
@@ -207,8 +208,7 @@ def confirmar(cliente, cliente_nombre, reserva_id):
     """Confirma la compra: las butacas pasan a vendidas, se crea la orden y se deja el
     aviso para los otros servicios. Todo en una transacción: queda todo hecho o nada.
 
-    Por ahora el pago es simulado. Cuando esté el servicio de pagos, esto lo va a
-    disparar el aviso de la pasarela.
+    Al confirmar se emite una entrada por butaca, con su QR firmado (Entrega 5).
     """
     with conectar() as conn:
         # FOR UPDATE: si llegan dos confirmaciones de la misma reserva (un doble clic),
@@ -224,7 +224,8 @@ def confirmar(cliente, cliente_nombre, reserva_id):
         if reserva["estado"] == "cancelada":
             raise HTTPException(409, "Esa reserva fue cancelada")
         if reserva["estado"] == "confirmada":
-            return conn.execute(DATOS_ORDEN + "WHERE o.reserva_id = %s", (reserva_id,)).fetchone()
+            orden = conn.execute(DATOS_ORDEN + "WHERE o.reserva_id = %s", (reserva_id,)).fetchone()
+            return agregar_entradas(conn, [orden])[0]
 
         for codigo in reserva["butacas"]:
             vendida = conn.execute(
@@ -245,6 +246,17 @@ def confirmar(cliente, cliente_nombre, reserva_id):
              reserva["email"], reserva["funcion_id"], reserva["butacas"], reserva["total"]),
         )
         orden = conn.execute(DATOS_ORDEN + "WHERE o.id = %s", (orden_id,)).fetchone()
+
+        # Una entrada por butaca, cada una con su QR firmado (entradas.py)
+        for butaca in reserva["butacas"]:
+            entrada_id = uuid.uuid4()
+            conn.execute(
+                "INSERT INTO entradas (id, orden_id, cliente, funcion_id, butaca, codigo) "
+                "VALUES (%s, %s, %s, %s, %s, %s)",
+                (entrada_id, orden_id, cliente, reserva["funcion_id"], butaca,
+                 entradas.firmar(entrada_id, cliente, reserva["funcion_id"], butaca, orden["evento"], orden["fecha"])),
+            )
+        agregar_entradas(conn, [orden])
 
         # El aviso se guarda en la misma transacción que la orden. Si RabbitMQ está
         # caído la compra no falla: el mensaje queda acá y sale cuando vuelve.
@@ -270,23 +282,70 @@ def aviso_orden_confirmada(orden, cliente, cliente_nombre):
         "fecha": orden["fecha"].isoformat(),
         "butacas": orden["butacas"],
         "total": orden["total"],
+        "entradas": [{"id": str(e["id"]), "butaca": e["butaca"], "codigo": e["codigo"]} for e in orden["entradas"]],
     }
 
 
-def buscar_orden(cliente, orden_id):
+def agregar_entradas(conn, ordenes, con_qr=True):
+    """Le agrega a cada orden la lista de sus entradas (con el QR en SVG, para mostrarlo)."""
+    por_orden = defaultdict(list)
+    if ordenes:
+        for e in conn.execute("SELECT id, orden_id, butaca, codigo, estado FROM entradas "
+                              "WHERE orden_id = ANY(%s) ORDER BY butaca", ([o["id"] for o in ordenes],)):
+            entrada = {"id": e["id"], "butaca": e["butaca"], "codigo": e["codigo"], "estado": e["estado"]}
+            if con_qr:
+                entrada["qr_svg"] = entradas.qr_svg(e["codigo"])
+            por_orden[e["orden_id"]].append(entrada)
+    for orden in ordenes:
+        orden["entradas"] = por_orden[orden["id"]]
+    return ordenes
+
+
+def buscar_orden(cliente, orden_id, sesion=None):
+    """La orden con sus entradas. Si viene del checkout (sesion), tiene que ser de esa sesión."""
     with conectar() as conn:
         orden = conn.execute(DATOS_ORDEN + "WHERE o.id = %s AND o.cliente = %s", (orden_id, cliente)).fetchone()
-    if orden is None:
-        raise HTTPException(404, "No existe esa orden")
-    return orden
+        if orden is None:
+            raise HTTPException(404, "No existe esa orden")
+        if sesion is not None:
+            de_la_sesion = conn.execute("SELECT sesion_id FROM ordenes WHERE id = %s", (orden_id,)).fetchone()
+            if de_la_sesion["sesion_id"] != sesion:
+                raise HTTPException(403, "El checkout solo puede ver la compra de su propia sesión")
+        return agregar_entradas(conn, [orden])[0]
 
 
 def ordenes_de_usuario(cliente, usuario_externo):
     with conectar() as conn:
-        return conn.execute(
+        ordenes = conn.execute(
             DATOS_ORDEN + "WHERE o.cliente = %s AND o.usuario_externo = %s ORDER BY o.creada DESC",
             (cliente, usuario_externo),
         ).fetchall()
+        return agregar_entradas(conn, ordenes)
+
+
+def estado_entrada(cliente, entrada_id):
+    with conectar() as conn:
+        fila = conn.execute("SELECT id, estado FROM entradas WHERE id = %s AND cliente = %s",
+                            (entrada_id, cliente)).fetchone()
+    if fila is None:
+        raise HTTPException(404, "No existe esa entrada")
+    return fila
+
+
+def ventas(cliente):
+    """Para el panel del cliente: cómo viene la venta de cada función y las últimas compras."""
+    with conectar() as conn:
+        funciones = conn.execute(
+            "SELECT f.id AS funcion_id, f.evento, f.lugar, f.fecha, "
+            "count(*) FILTER (WHERE b.estado = 'vendida') AS vendidas, "
+            "count(*) FILTER (WHERE b.estado = 'reservada' AND b.vence >= now()) AS reservadas, "
+            "count(*) FILTER (WHERE b.estado = 'libre' OR (b.estado = 'reservada' AND b.vence < now())) AS libres, "
+            "COALESCE(sum(b.precio) FILTER (WHERE b.estado = 'vendida'), 0)::int AS recaudado "
+            "FROM funciones f JOIN butacas b ON b.funcion_id = f.id "
+            "WHERE f.cliente = %s GROUP BY f.id ORDER BY f.fecha", (cliente,)).fetchall()
+        ultimas = conn.execute(
+            DATOS_ORDEN + "WHERE o.cliente = %s ORDER BY o.creada DESC LIMIT 10", (cliente,)).fetchall()
+    return {"funciones": funciones, "ordenes": ultimas}
 
 
 def compra_de_la_sesion(sesion_id):
@@ -299,4 +358,6 @@ def compra_de_la_sesion(sesion_id):
         orden = conn.execute(
             DATOS_ORDEN + "WHERE o.sesion_id = %s ORDER BY o.creada DESC LIMIT 1", (sesion_id,)
         ).fetchone()
+        if orden:
+            agregar_entradas(conn, [orden])
     return reserva, orden

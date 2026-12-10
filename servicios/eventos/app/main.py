@@ -17,7 +17,7 @@ import psycopg
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
 
-from . import consul
+from comun import consul
 from .base import conectar, esperar_base
 from .datos_demo import crear_tablas_y_datos
 

@@ -11,9 +11,11 @@ import threading
 import pika
 import psycopg
 
+from comun import tls
+
 from .base import conectar
 
-RABBITMQ_URL = os.environ.get("RABBITMQ_URL", "amqp://ticketstar:ticketstar@rabbitmq:5672/")
+RABBITMQ_URL = os.environ.get("RABBITMQ_URL", "amqps://ticketstar:ticketstar@rabbitmq:5671/")
 EXCHANGE = "ticketstar"
 
 # Para mostrar en /salud cómo está la conexión con la cola
@@ -49,7 +51,7 @@ def publicador(detener):
     while not detener.is_set():
         conexion = None
         try:
-            conexion = pika.BlockingConnection(pika.URLParameters(RABBITMQ_URL))
+            conexion = pika.BlockingConnection(tls.parametros_rabbit(RABBITMQ_URL))
             canal = conexion.channel()
             canal.exchange_declare(EXCHANGE, exchange_type="topic", durable=True)
             canal.confirm_delivery()  # RabbitMQ nos confirma cada mensaje que recibe

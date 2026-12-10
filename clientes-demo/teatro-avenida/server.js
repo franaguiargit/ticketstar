@@ -5,23 +5,30 @@
 // Lo hicimos en Node y no en Python a propósito, para mostrar que la conexión
 // no depende de en qué está hecho cada lado. No usa librerías, sólo lo que trae Node.
 
+const fs = require("node:fs");
 const http = require("node:http");
+const https = require("node:https");
 
 const PUERTO = Number(process.env.PUERTO || 3000);
 // Dónde está la API de TicketStar (llamadas de servidor a servidor)
-const TICKETSTAR_API = process.env.TICKETSTAR_API || "http://teatro-avenida.ticketstar.localhost";
+const TICKETSTAR_API = process.env.TICKETSTAR_API || "https://teatro-avenida.ticketstar.localhost";
 // Dirección de este sitio, para que el checkout sepa a dónde volver
-const URL_SITIO = process.env.URL_SITIO || "http://localhost:3001";
+const URL_SITIO = process.env.URL_SITIO || "https://localhost:3001";
 
 // El login del teatro todavía no está hecho, así que usamos siempre este usuario
 const USUARIO = { id: "socio-1024", nombre: "Ana", email: "ana@example.com" };
+
+// La clave de la API que nos dio TicketStar (Entrega 5). Va en cada llamada, de servidor
+// a servidor: nunca llega al navegador de la persona.
+const CLAVE_API = process.env.TICKETSTAR_CLAVE || "tsk_teatro_demo_9f2c4e1ab7d84c3e";
+const CABECERAS = { Authorization: `Bearer ${CLAVE_API}` };
 
 async function llamarTicketStar(metodo, ruta, cuerpo) {
   let respuesta;
   try {
     respuesta = await fetch(TICKETSTAR_API + ruta, {
       method: metodo,
-      headers: cuerpo ? { "Content-Type": "application/json" } : undefined,
+      headers: cuerpo ? { ...CABECERAS, "Content-Type": "application/json" } : CABECERAS,
       body: cuerpo ? JSON.stringify(cuerpo) : undefined,
       signal: AbortSignal.timeout(5000),
     });
@@ -56,6 +63,7 @@ function pagina(titulo, contenido) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapar(titulo)}</title>
 <style>
+.entradas { margin-top: 8px; } .entrada { display: inline-block; text-align: center; margin: 4px 12px 4px 0; font-size: 12px; } .entrada svg { display: block; }
   body { font-family: Georgia, serif; margin: 0; background: #faf6f0; color: #2b2b2b; }
   header { background: #6d1a1a; color: #fff; padding: 18px 28px; }
   header h1 { margin: 0; font-size: 26px; }
@@ -102,6 +110,15 @@ async function paginaCartelera() {
 }
 
 // Las compras de nuestro usuario. No las guardamos nosotros: se las pedimos a TicketStar
+// Las entradas de una compra, con su QR. El QR ya viene dibujado por TicketStar (SVG);
+// el texto del código va en data-codigo para poder copiarlo.
+function entradasConQr(orden) {
+  const entradas = orden.entradas || [];
+  if (!entradas.length) return "";
+  return '<div class="entradas">' + entradas.map((e) => `
+    <div class="entrada" data-codigo="${escapar(e.codigo)}">${e.qr_svg}<span>${escapar(e.butaca)}</span></div>`).join("") + "</div>";
+}
+
 async function paginaMisEntradas() {
   let contenido;
   try {
@@ -112,6 +129,7 @@ async function paginaMisEntradas() {
         <h3>${escapar(orden.evento)}</h3>
         <p class="lugar">${escapar(orden.lugar)} · ${formatearFecha(orden.fecha)}</p>
         <div class="funciones">Butacas: ${orden.butacas.map(escapar).join(", ")} · Compra ${escapar(orden.codigo)}</div>
+        ${entradasConQr(orden)}
       </div>`).join("") : "<p>Todavía no compraste entradas.</p>");
   } catch (error) {
     contenido = `<p class="aviso">No pudimos cargar tus entradas (${escapar(error.message)}).
@@ -134,7 +152,17 @@ function responder(res, estado, html) {
   res.end(html);
 }
 
-const servidor = http.createServer(async (req, res) => {
+// Desde la Entrega 5 el sitio se sirve por HTTPS (TLS_CERT y TLS_KEY) y, al llamar a
+// TicketStar, Node verifica nuestro certificado (la CA va en NODE_EXTRA_CA_CERTS).
+function crearServidor(manejador) {
+  if (process.env.TLS_CERT) {
+    const opciones = { cert: fs.readFileSync(process.env.TLS_CERT), key: fs.readFileSync(process.env.TLS_KEY) };
+    return https.createServer(opciones, manejador);
+  }
+  return http.createServer(manejador);
+}
+
+const servidor = crearServidor(async (req, res) => {
   try {
     if (req.method === "GET" && req.url === "/") {
       responder(res, 200, await paginaCartelera());

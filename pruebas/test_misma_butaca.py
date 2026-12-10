@@ -11,7 +11,7 @@ from ayuda import SITIO_TEATRO
 
 
 def entrar_al_checkout(browser):
-    pagina = browser.new_context().new_page()
+    pagina = browser.new_context(ignore_https_errors=True).new_page()
     pagina.goto(SITIO_TEATRO)
     pagina.locator(".evento", has_text="Hamlet").get_by_role("button", name="Comprar entradas").click()
     expect(pagina.locator("button.butaca").first).to_be_visible()
