@@ -252,7 +252,10 @@ def sql(consulta):
             cursor = conn.execute(consulta)
             return [tuple(str(v) for v in fila) for fila in cursor.fetchall()] if cursor.description else []
     lider = json.loads(consul_get("/v1/kv/ticketstar/postgres/lider?raw").text)["nodo"]
-    salida = subprocess.run(["docker", "compose", "exec", "-T", lider, "psql", "-U", "ticketstar", "-d", "ticketstar",
+    # Por TCP con TLS y clave: desde la E5 el pg_hba.conf no acepta el socket local (no hay
+    # línea "local"), así que psql "a secas" dentro del contenedor queda rechazado
+    salida = subprocess.run(["docker", "compose", "exec", "-T", "-e", "PGPASSWORD=ticketstar", lider, "psql",
+                             "host=127.0.0.1 sslmode=require user=ticketstar dbname=ticketstar",
                              "-v", "ON_ERROR_STOP=1", "-t", "-A", "-F", "\t", "-c", consulta],
                             cwd=REPO, check=True, capture_output=True, text=True).stdout
     return [tuple(linea.split("\t")) for linea in salida.splitlines() if linea and not linea.startswith(("UPDATE", "INSERT", "DELETE"))]
