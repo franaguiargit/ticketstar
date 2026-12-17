@@ -6,6 +6,7 @@ Tag: `v6-final`
 - [demo.md](demo.md): el guion de la demo en vivo, con los comandos para romper cada pieza y qué mostrar.
 - [carga.md](carga.md): las pruebas de carga con k6, los problemas que encontramos y cómo los arreglamos.
 - [../../pruebas/CASOS.md](../../pruebas/CASOS.md): cada escenario de la Entrega 1 y cada punto de cada entrega, con la prueba que lo demuestra.
+- [arquitectura-capas.png](arquitectura-capas.png): la vista simple, en 4 capas (para explicarla en la defensa).
 - [arquitectura.png](arquitectura.png): el sistema completo.
 - [compra.png](compra.png): la compra del escenario principal paso a paso (fila, pago y saga).
 - [capturas/](capturas): la sala de espera, el turno, la pasarela, la compra confirmada, los avisos en el sitio del teatro, el circuit breaker, el panel con la fila y la facturación, y Consul.

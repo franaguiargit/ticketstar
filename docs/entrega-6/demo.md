@@ -13,15 +13,18 @@ punta y después romper cosas a propósito para mostrar que el sistema aguanta.
 - Pestañas abiertas: sitio del teatro (https://localhost:3001), sitio del club
   (https://localhost:3002), panel del teatro con lucia y, en otra ventana, con jorge (la
   puerta), Mailpit (http://localhost:8025), Consul (UI) y una terminal en la carpeta del repo.
-- Tener a mano el diagrama de la arquitectura (`docs/entrega-6/` o la presentación).
+- Tener abiertos los diagramas: `arquitectura-capas.png` (para arrancar), `arquitectura.png`
+  (el detalle) y `compra.png` (la compra paso a paso), los tres en `docs/entrega-6/`.
 
 ## 1. Qué es TicketStar (1 minuto)
 
 Le vendemos la venta de entradas a teatros y clubes. Cada cliente tiene su sitio y sus
 usuarios; nosotros resolvemos la fila, la reserva, el pago con la cuenta del cliente, la
 entrada con QR y la puerta. Dos formas de conectarse: A (nuestro checkout) y B (su propia
-pantalla con nuestra API). Mostrar el diagrama: gateway como única entrada, servicios,
-Postgres replicado, RabbitMQ, Consul.
+pantalla con nuestra API). Mostrar `arquitectura-capas.png` de arriba a abajo: afuera
+(clientes y pasarela), la entrada única (gateway y acceso), los servicios (los punteados
+escuchan la cola) y abajo Postgres replicado, RabbitMQ y Consul. Si preguntan por una
+parte, pasar a `arquitectura.png` o a `compra.png`.
 
 ## 2. Compra en el teatro, forma A (3 minutos)
 
