@@ -29,6 +29,7 @@ from concurrent.futures import ThreadPoolExecutor
 parser = argparse.ArgumentParser(description="Prueba de concurrencia de la reserva de butacas")
 parser.add_argument("--gateway", default="https://127.0.0.1", help="dónde está el gateway (por defecto https://127.0.0.1)")
 parser.add_argument("--cliente", default="teatro-avenida", help="subdominio del cliente")
+parser.add_argument("--clave", help="clave de la API del cliente (por defecto, la de la demo)")
 parser.add_argument("--pedidos", type=int, default=20, help="cuántos pedidos se largan a la vez en cada ronda")
 parser.add_argument("--rondas", type=int, default=5, help="cuántas butacas distintas se prueban")
 args = parser.parse_args()
@@ -39,7 +40,15 @@ args = parser.parse_args()
 puerto = urllib.parse.urlsplit(args.gateway).port
 HOST = f"{args.cliente}.ticketstar.localhost" + (f":{puerto}" if puerto else "")
 
-# Desde la Entrega 5 el gateway es HTTPS: verificamos su certificado con nuestra CA
+# Desde la Entrega 5 cada pedido lleva la clave de la API del cliente. Estas son las de la
+# demo, las mismas que usan sus sitios y las otras pruebas (ver ayuda.py)
+CLAVES = {
+    "teatro-avenida": os.environ.get("CLAVE_API_TEATRO", "tsk_teatro_demo_9f2c4e1ab7d84c3e"),
+    "club-atletico": os.environ.get("CLAVE_API_CLUB", "tsk_club_demo_51be07c3a9e24f6d"),
+}
+CLAVE = args.clave or CLAVES.get(args.cliente, "")
+
+# Y el gateway es HTTPS: verificamos su certificado con nuestra CA
 CA = os.environ.get("TICKETSTAR_CA", str(pathlib.Path(__file__).resolve().parents[1] / "seguridad" / "certs" / "ca.crt"))
 TLS = ssl.create_default_context(cafile=CA)
 
@@ -50,7 +59,7 @@ def pedir(metodo, ruta, cuerpo=None):
         args.gateway + ruta,
         method=metodo,
         data=json.dumps(cuerpo).encode() if cuerpo is not None else None,
-        headers={"Host": HOST, "Content-Type": "application/json"},
+        headers={"Host": HOST, "Content-Type": "application/json", "Authorization": f"Bearer {CLAVE}"},
     )
     try:
         with urllib.request.urlopen(pedido, timeout=30, context=TLS) as respuesta:
@@ -118,7 +127,8 @@ for evento in cartelera["eventos"]:
         if estado != 200:
             sys.exit(f"No se pudo leer el mapa de butacas: {estado} {mapa.get('detail')}")
         libres = [butaca["codigo"] for butaca in mapa["butacas"] if butaca["estado"] == "libre"]
-        if len(libres) >= args.rondas + 3:
+        # Las que tienen la fila de espera prendida no sirven: sin turno, reservar da siempre 409
+        if len(libres) >= args.rondas + 3 and not mapa["funcion"].get("fila"):
             funcion = mapa["funcion"]
             break
     if funcion:
