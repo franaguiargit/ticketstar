@@ -65,9 +65,10 @@ def test_sin_turno_no_se_puede_reservar(teatro, concierto_con_fila):
 def test_entran_de_a_tandas_y_en_orden_de_llegada(teatro, concierto_con_fila):
     sesiones = [teatro.abrir_sesion(f"fan-{i}") for i in range(6)]
     primeros = [turno(teatro, s, concierto_con_fila) for s in sesiones]
-    # Los que todavía esperan tienen adelante a los que llegaron antes
-    esperando = [t["adelante"] for t in primeros if t["estado"] == "esperando"]
-    assert esperando == sorted(esperando) and len(set(esperando)) == len(esperando), primeros
+    # Cada uno tiene adelante a todos los que llegaron antes, menos los que ya entraron (puede
+    # pasar una tanda mientras sacamos los turnos, y los que entraron no pueden "desentrar")
+    ya_entraron = [i - t["adelante"] for i, t in enumerate(primeros) if t["estado"] == "esperando"]
+    assert all(n >= 0 for n in ya_entraron) and ya_entraron == sorted(ya_entraron), primeros
     # Volver a pedir el turno no hace perder el lugar
     assert turno(teatro, sesiones[-1], concierto_con_fila).get("adelante", 0) <= primeros[-1].get("adelante", 0)
 
