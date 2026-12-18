@@ -14,7 +14,8 @@ punta y después romper cosas a propósito para mostrar que el sistema aguanta.
   (https://localhost:3002), panel del teatro con lucia y, en otra ventana, con jorge (la
   puerta), Mailpit (http://localhost:8025), Consul (UI) y una terminal en la carpeta del repo.
 - Tener abiertos los diagramas: `arquitectura-capas.png` (para arrancar), `arquitectura.png`
-  (el detalle) y `compra.png` (la compra paso a paso), los tres en `docs/entrega-6/`.
+  (el detalle), `despliegue-uml.png` (qué corre en cada nodo) y `compra.png` (la compra paso
+  a paso), los cuatro en `docs/entrega-6/`.
 
 ## 1. Qué es TicketStar (1 minuto)
 
